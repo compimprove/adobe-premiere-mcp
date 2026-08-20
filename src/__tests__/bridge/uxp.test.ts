@@ -1,4 +1,5 @@
 import { promises as fs } from 'fs';
+import { join } from 'node:path';
 import { PremiereProUxpBridge } from '../../bridge/uxp.js';
 
 jest.mock('fs', () => ({
@@ -18,6 +19,9 @@ describe('PremiereProUxpBridge', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('uses a dedicated UXP queue and unwraps a matching response', async () => {
+    const bridgeRoot = '/tmp/premiere-mcp-bridge-test';
+    const commandDir = join(bridgeRoot, 'uxp', 'commands');
+    const responseDir = join(bridgeRoot, 'uxp', 'responses');
     mockFs.mkdir.mockResolvedValue(undefined);
     mockFs.writeFile.mockResolvedValue(undefined);
     mockFs.readFile
@@ -30,19 +34,19 @@ describe('PremiereProUxpBridge', () => {
       }));
     mockFs.unlink.mockResolvedValue(undefined);
 
-    const bridge = new PremiereProUxpBridge('/tmp/premiere-mcp-bridge-test');
+    const bridge = new PremiereProUxpBridge(bridgeRoot);
     await bridge.initialize();
     const result = await bridge.execute('read_sequence_transcription', { sequenceId: 'sequence-id' });
 
-    expect(mockFs.mkdir).toHaveBeenCalledWith('/tmp/premiere-mcp-bridge-test/uxp/commands', { recursive: true, mode: 0o700 });
-    expect(mockFs.mkdir).toHaveBeenCalledWith('/tmp/premiere-mcp-bridge-test/uxp/responses', { recursive: true, mode: 0o700 });
+    expect(mockFs.mkdir).toHaveBeenCalledWith(commandDir, { recursive: true, mode: 0o700 });
+    expect(mockFs.mkdir).toHaveBeenCalledWith(responseDir, { recursive: true, mode: 0o700 });
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      '/tmp/premiere-mcp-bridge-test/uxp/commands/command-uxp-command-id.json',
+      join(commandDir, 'command-uxp-command-id.json'),
       expect.stringContaining('"operation":"read_sequence_transcription"')
     );
     expect(result).toEqual({ success: true, sequenceName: 'part 2.1', segments: [] });
-    expect(mockFs.unlink).toHaveBeenCalledWith('/tmp/premiere-mcp-bridge-test/uxp/commands/command-uxp-command-id.json');
-    expect(mockFs.unlink).toHaveBeenCalledWith('/tmp/premiere-mcp-bridge-test/uxp/responses/response-uxp-command-id.json');
+    expect(mockFs.unlink).toHaveBeenCalledWith(join(commandDir, 'command-uxp-command-id.json'));
+    expect(mockFs.unlink).toHaveBeenCalledWith(join(responseDir, 'response-uxp-command-id.json'));
   });
 
   it('surfaces a helper-reported error instead of returning a false success', async () => {
