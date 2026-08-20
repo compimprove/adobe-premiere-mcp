@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { PremiereProTools, evaluateTextInjectionResult } from '../../tools/index.js';
 import { PremiereProBridge } from '../../bridge/index.js';
 import { executeExpandedTool, expandedToolNames, unimplementedExpandedToolNames } from '../../tools/expanded.js';
+import type { PremiereProUxpTransport } from '../../bridge/uxp.js';
 
 jest.mock('../../bridge/index.js');
 jest.mock('child_process');
@@ -81,8 +82,9 @@ describe('PremiereProTools', () => {
       expect(toolNames).toContain('capture_frame');
       expect(toolNames).toContain('add_tracks');
       expect(toolNames).toContain('get_encoder_presets');
+      expect(toolNames).toContain('read_sequence_transcription');
       expect(toolNames).not.toContain('import_ae_comps');
-      expect(availableTools).toHaveLength(283);
+      expect(availableTools).toHaveLength(284);
       expect(unimplementedExpandedToolNames).toEqual([]);
       for (const name of expandedToolNames) {
         expect(toolNames).toContain(name);
@@ -557,7 +559,7 @@ describe('PremiereProTools', () => {
       const result = await tools.executeTool('get_capabilities', {});
 
       expect(result.success).toBe(true);
-      expect(result.catalog).toEqual({ tools: 283, resources: 13, prompts: 10 });
+      expect(result.catalog).toEqual({ tools: 284, resources: 13, prompts: 10 });
       expect(result.liveConnection.checked).toBe(false);
       expect(mockBridge.executeScript).not.toHaveBeenCalled();
     });
@@ -658,6 +660,36 @@ describe('PremiereProTools', () => {
       const placeholderReadScript = mockBridge.executeScript.mock.calls[1][0];
       expect(placeholderReadScript).toContain('not implemented with a verifiable Premiere DOM readback yet');
       expect(placeholderReadScript).not.toContain('Read operation completed');
+    });
+
+    it('routes transcription reads to the UXP bridge without using CEP', async () => {
+      const uxpBridge: jest.Mocked<PremiereProUxpTransport> = {
+        initialize: jest.fn(),
+        cleanup: jest.fn(),
+        execute: jest.fn().mockResolvedValue({
+          success: true,
+          partial: true,
+          sequenceName: 'part 2.1',
+          segments: [{ start: 0, end: 1, text: 'Hello there.' }],
+          clipsWithoutTranscript: [{ sourceClipName: 'B-roll' }]
+        })
+      };
+      tools = new PremiereProTools(mockBridge, uxpBridge);
+
+      const result = await tools.executeTool('read_sequence_transcription', { sequenceId: 'seq-123' });
+
+      expect(uxpBridge.execute).toHaveBeenCalledWith('read_sequence_transcription', { sequenceId: 'seq-123' });
+      expect(mockBridge.executeScript).not.toHaveBeenCalled();
+      expect(result.success).toBe(true);
+      expect(result.partial).toBe(true);
+    });
+
+    it('returns a clear activation error when the UXP bridge is not available', async () => {
+      const result = await tools.executeTool('read_sequence_transcription', {});
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('UXP transcript bridge is unavailable');
+      expect(mockBridge.executeScript).not.toHaveBeenCalled();
     });
   });
 

@@ -4,14 +4,14 @@
 
 **Operate local Adobe Premiere Pro projects through MCP.**
 
-283 tools, 13 context resources, and 10 guided prompts for Codex, Claude Code, Claude Desktop, and other MCP clients. CEP is the supported production bridge; UXP remains experimental.
+284 tools, 13 context resources, and 10 guided prompts for Codex, Claude Code, Claude Desktop, and other MCP clients. CEP handles editing; the optional UXP helper reads Premiere Speech-to-Text transcripts.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-5fd3c6.svg)](LICENSE.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](https://nodejs.org/)
 [![MCP](https://img.shields.io/badge/MCP-local%20server-5fd3c6.svg)](https://modelcontextprotocol.io/)
 [![npm](https://img.shields.io/npm/v/adobe-premiere-pro-mcp.svg)](https://www.npmjs.com/package/adobe-premiere-pro-mcp)
 [![CEP](https://img.shields.io/badge/CEP-production-2ea44f.svg)](https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP#install)
-[![UXP](https://img.shields.io/badge/UXP-experimental-f2c14e.svg)](https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP#install)
+[![UXP](https://img.shields.io/badge/UXP-transcripts-f2c14e.svg)](https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP#install)
 
 </div>
 
@@ -41,7 +41,7 @@ Requirements:
 - Adobe Premiere Pro 2020+
 - Premiere Pro, the MCP client, and this package on the same computer
 
-The bundled `uxp-plugin` is an **experimental preview**. It is shipped for evaluation but is not a replacement for the validated CEP bridge and is not installed by the CLI.
+The bundled `uxp-plugin` is an independent Premiere 25.6+ transcript helper. It does not replace the CEP editing bridge and is not installed by the CLI yet.
 
 ### Codex plugin
 
@@ -124,13 +124,13 @@ This repository is currently validated for:
 
 Current catalog status as of August 5, 2026:
 
-- `283` MCP tools are exposed for AI-driven video editing
+- `284` MCP tools are exposed for AI-driven video editing
 - coverage spans project setup, media ingest, bins, sequences, timeline editing, transitions, effects, keyframes, captions, markers, metadata, proxies, multicam, color, audio, exports, and higher-level assembly workflows
 - the catalog includes practical agent workflows such as product-spot assembly, motion-graphics demos, timeline razoring, caption reads, audio ducking, scene edit detection, EDL import, export readiness validation, and linked audio/video operations
 
 Most recent completed local live validation:
 
-- `283` active tools are exposed; `get_capabilities` reports local installation and optional live connection state, while `verify_premiere_connection` is the canonical read-only bridge and host readiness check
+- `284` active tools are exposed; `get_capabilities` reports local installation and optional live connection state, while `verify_premiere_connection` is the canonical read-only bridge and host readiness check
 - `0` known parked or placeholder tools are advertised
 - `import_ae_comps` is intentionally not advertised because Premiere returned `false` for real `.aep` fixtures in this environment and a generic `.aep` import can wedge the CEP bridge
 
@@ -202,37 +202,178 @@ For manual registration in any MCP client, use the global command after npm inst
 }
 ```
 
-The supported UI bridge is CEP. If Premiere does not expose the extension, enable **UXP Plugins > Enable developer mode** in Premiere preferences, restart Premiere, and reopen the CEP panel. The bundled UXP panel remains experimental.
+CEP remains the editing bridge. If Premiere does not expose the extension, enable **UXP Plugins > Enable developer mode** in Premiere preferences, restart Premiere, and reopen the CEP panel. The separate UXP panel is required only for Speech-to-Text transcript reads.
 
 For a real-host sweep, use a disposable Premiere project and run `node scripts/live-tool-sweep.mjs`; it creates temporary `Sweep ...` sequences in the current project.
+
+For source installs that enable the optional transcript bridge, the setup also:
+
+- install dependencies
+- build `dist/index.js`
+- enable Adobe CEP debug mode
+- install the `MCP Bridge (CEP)` extension
+- create `/tmp/premiere-mcp-bridge`
+- prepare the UXP transcript command queue
+- add the `premiere-pro` MCP entry to Claude Desktop
+
+Important:
+
+- `MCP Bridge (CEP)` remains the supported bridge for the existing editing tools
+- `MCP Transcript Bridge (UXP)` is an optional helper used only by `read_sequence_transcription`
+- the installer enables Adobe **CEP** debug mode automatically
+- if Premiere does not expose the extension cleanly on your machine, enable **UXP Plugins > Enable developer mode** in Premiere Pro preferences before opening the bridge panel
+- `npm run setup:mac` is the easiest path for Claude Desktop on macOS because it updates Claude Desktop config automatically
+
+After the installer finishes:
+
+1. Quit and reopen your MCP client if it reads config on startup. If you used the installer, that means Claude Desktop.
+2. Quit and reopen Premiere Pro.
+3. In Premiere Pro on macOS, open `Premiere Pro > Preferences > Plugins` and enable **UXP Plugins > Enable developer mode**.
+4. Restart Premiere Pro if the setting was changed.
+5. Open `Window > Extensions > MCP Bridge (CEP)`.
+6. Set `Temp Directory` to `/tmp/premiere-mcp-bridge`.
+7. Click `Save Configuration`.
+8. Click `Start Bridge`.
+9. To enable transcription reading, load the repository's `uxp-plugin` folder in Adobe UXP Developer Tool, then open `Window > UXP Plugins > MCP Transcript Bridge`.
+10. In the UXP panel, enter `/tmp/premiere-mcp-bridge` as the bridge root, click `Save bridge root`, then click `Start Bridge`.
+11. Connect from Codex, Claude Code, Claude Desktop, or another MCP client using the same temp directory.
+12. If CEP commands fail, click `Run Diagnostics` and send back `/tmp/premiere-mcp-bridge/premiere-mcp-diagnostics-latest.json`.
+
+If you need a visual reference for the developer mode toggle, it looks like this:
+
+![Enable UXP developer mode in Premiere Pro](images/uxp-developer-mode.png)
+
+If the panel reports that Premiere is ready after `Start Bridge`, the bridge is live.
+
+## Install By Client
+
+### Claude Desktop
+
+On macOS, use:
+
+```bash
+npm run setup:mac
+```
+
+That is the only path in this repo that automatically writes the MCP entry for you.
+
+### Codex
+
+Build the server first:
+
+```bash
+npm install
+npm run build
+```
+
+Then add the MCP server on a single line:
+
+```bash
+codex mcp add premiere_pro --env PREMIERE_TEMP_DIR=/tmp/premiere-mcp-bridge -- node /absolute/path/to/Adobe_Premiere_Pro_MCP/dist/index.js
+```
+
+### Claude Code
+
+Build the server the same way:
+
+```bash
+npm install
+npm run build
+```
+
+Then register the MCP server in Claude Code using the same built `dist/index.js` entrypoint and the same temp directory:
+
+```text
+command: node /absolute/path/to/Adobe_Premiere_Pro_MCP/dist/index.js
+env: PREMIERE_TEMP_DIR=/tmp/premiere-mcp-bridge
+```
+
+If you use a local MCP config file instead of a helper command, point it at the same `dist/index.js` and set the same env var.
+
+### Other MCP Clients
+
+Use the same manual registration approach as Claude Code:
+
+```text
+command: node /absolute/path/to/Adobe_Premiere_Pro_MCP/dist/index.js
+env: PREMIERE_TEMP_DIR=/tmp/premiere-mcp-bridge
+```
+
+Important for all manual client setups:
+
+- keep the command on one line
+- use the real absolute path to `dist/index.js`
+- restart the client after adding or updating the MCP entry
+- start the CEP bridge inside Premiere and confirm the temp directory is exactly `/tmp/premiere-mcp-bridge`
+- for `read_sequence_transcription`, also start the UXP Transcript Bridge with that same root folder
+
+## Verify the Install
+
+Run the built-in checks:
+
+```bash
+npm run setup:doctor
+```
+
+That validates:
+
+- Node.js version
+- built server output
+- CEP extension install
+- `/tmp/premiere-mcp-bridge`
+- Adobe CEP debug mode
+- the Claude Desktop config entry when you use the installer path
+- CEP panel diagnostics written to `/tmp/premiere-mcp-bridge/premiere-mcp-diagnostics-latest.json`
+- UXP transcript-helper heartbeat at `/tmp/premiere-mcp-bridge/uxp/status.json` when the optional helper is running
+
+For a deeper end-to-end check, use a disposable Premiere project and run:
+
+```bash
+node scripts/live-tool-sweep.mjs
+```
+
+This creates temporary `Sweep ...` sequences in the currently open project so the toolchain is exercised against real data.
 
 ## How the Bridge Works
 
 ```text
 +-----------+        +-----------+        +-----------+
 |  Client   |  MCP   | Node.js   | Files  | CEP Panel |
-| (Codex+)  |<------>| MCP Server|<------>| (Premiere)|
+| (Codex+)  |<------>| MCP Server|<------>| edits     |
 +-----------+        +-----------+        +-----------+
-                                                 |
-                                                 v
-                                          +-----------+
-                                          | Premiere  |
-                                          | DOM / QE  |
-                                          +-----------+
+                                  |
+                                  | Files: uxp/commands + uxp/responses
+                                  v
+                           +-----------+
+                           | UXP panel |
+                           | transcripts|
+                           +-----------+
 ```
 
 1. The client calls an MCP tool.
-2. The Node server generates ExtendScript plus shared helpers.
-3. The script is written into `/tmp/premiere-mcp-bridge`.
-4. The CEP panel polls that directory and runs the script through `CSInterface.evalScript()`.
-5. The panel writes the result back to the response file.
-6. The server returns structured JSON to the MCP client.
+2. Existing editing tools generate ExtendScript and use the CEP panel's command files.
+3. `read_sequence_transcription` writes a versioned UXP request to `uxp/commands`.
+4. The UXP panel reads source-clip Speech-to-Text transcripts through Premiere's UXP API and writes a normalized response to `uxp/responses`.
+5. The server returns structured JSON to the MCP client. CEP and UXP do not call one another.
 
 ## Tools
 
-All `283` advertised tools have an implementation. Tool schemas are available through MCP discovery; this catalog explains the editing surface in human terms. Start with `verify_premiere_connection`, then inspect the project before asking an agent to mutate it.
+All `284` advertised tools have an implementation. Tool schemas are available through MCP discovery; this catalog explains the editing surface in human terms. Start with `verify_premiere_connection`, then inspect the project before asking an agent to mutate it.
 
 ### Discovery and project inspection
+
+The catalog covers:
+
+- Discovery and project inspection
+- Project and sequence management
+- Media import and bin management
+- Timeline placement and clip operations
+- Effects, transitions, color, and keyframes
+- Markers, metadata, labels, and work-area control
+- Export and interchange helpers
+- MOGRT, captions, proxies, and relink helpers
+- Speech-to-Text transcript reading (Premiere 25.6+ with the optional UXP helper)
+- High-level ad / promo assembly workflows
 
 | Tools | What they do |
 | :--- | :--- |
@@ -372,6 +513,7 @@ Use MCP introspection in your client for each tool's exact input schema and retu
 This project is much more usable than the original prototype, but it is not magic.
 
 - Premiere scripting still does not expose every UI operation cleanly.
+- Caption tracks are not the same as Speech-to-Text transcripts: `read_sequence_captions` remains unavailable through CEP, while `read_sequence_transcription` reads source-clip transcripts through UXP.
 - Professional title design still depends on real MOGRT assets or external graphics workflows.
 - `get_render_queue_status` is only useful when Adobe Media Encoder integration is available.
 - The best results come from real source footage, real audio, and real brand assets. The automation layer assembles and manipulates them; it does not replace editorial judgment.
@@ -386,6 +528,14 @@ If the tools are visible but calls fail:
 4. Click `Start Bridge`.
 5. If you updated the bridge code, right-click the panel and choose `Reload`.
 6. Retry the command.
+
+If `read_sequence_transcription` reports that the UXP bridge is unavailable:
+
+1. Use Premiere Pro 25.6 or later.
+2. Enable Plugins > Enable Developer Mode, then load `uxp-plugin` with Adobe UXP Developer Tool.
+3. Open `Window > UXP Plugins > MCP Transcript Bridge`.
+4. Enter `/tmp/premiere-mcp-bridge`, click `Save bridge root`, then click `Start Bridge`.
+5. Ensure the source clips in the sequence were transcribed in Premiere's Text panel. The tool returns a partial result when some source clips have no transcript.
 
 If the MCP client cannot find the server:
 

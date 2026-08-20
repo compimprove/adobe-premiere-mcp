@@ -11,6 +11,7 @@ import { constants as fsConstants, promises as fs } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, parse } from 'node:path';
 import type { PremiereProTransport } from '../bridge/types.js';
+import type { PremiereProUxpTransport } from '../bridge/uxp.js';
 import { Logger } from '../utils/logger.js';
 import { createMotionDemoAssets } from '../utils/demoAssets.js';
 import { executeExpandedTool, getExpandedTools, isExpandedTool } from './expanded.js';
@@ -295,10 +296,12 @@ const MARKER_COLOR_DESCRIPTION =
 
 export class PremiereProTools {
   private bridge: PremiereProTransport;
+  private uxpBridge: PremiereProUxpTransport | undefined;
   private logger: Logger;
 
-  constructor(bridge: PremiereProTransport) {
+  constructor(bridge: PremiereProTransport, uxpBridge?: PremiereProUxpTransport) {
     this.bridge = bridge;
+    this.uxpBridge = uxpBridge;
     this.logger = new Logger('PremiereProTools');
   }
 
@@ -1219,6 +1222,13 @@ export class PremiereProTools {
         })
       },
       {
+        name: 'read_sequence_transcription',
+        description: 'Reads Premiere Speech-to-Text transcripts from the source clips used by a sequence. Requires the optional MCP Transcript Bridge (UXP) panel in Premiere Pro 25.6+. Returns timeline-timed segments plus missing/unsupported source-clip diagnostics; it does not read caption tracks.',
+        inputSchema: z.object({
+          sequenceId: z.string().optional().describe('Optional sequence ID. Defaults to the active sequence.')
+        })
+      },
+      {
         name: 'rename_project_item',
         description: 'Renames a project item (sequence, bin, clip) by setting its name. Use this when duplicate_sequence does not propagate the new name to the project panel.',
         inputSchema: z.object({
@@ -1528,6 +1538,8 @@ export class PremiereProTools {
           return await this.deleteSequence(args.sequenceId);
         case 'read_sequence_captions':
           return await this.readSequenceCaptions(args.sequenceId);
+        case 'read_sequence_transcription':
+          return await this.readSequenceTranscription(args.sequenceId);
         case 'rename_project_item':
           return await this.renameProjectItem(args.projectItemId, args.newName);
 
@@ -2086,8 +2098,8 @@ ${this.buildSequenceResolver(sequenceId)}
           support: 'production bridge for Premiere Pro 2020+'
         },
         uxp: {
-          status: 'experimental',
-          support: 'not a replacement for the validated CEP bridge'
+          status: this.uxpBridge ? 'available' : 'not_configured',
+          support: 'optional Premiere 25.6+ transcript bridge for read_sequence_transcription'
         }
       },
       catalog: {
@@ -3378,6 +3390,28 @@ ${this.buildSequenceResolver(sequenceId)}
       }
     `;
     return await this.bridge.executeScript(script);
+  }
+
+  private async readSequenceTranscription(sequenceId?: string): Promise<any> {
+    if (!this.uxpBridge) {
+      return {
+        success: false,
+        error: 'UXP transcript bridge is unavailable in this MCP server instance. Update/restart the MCP server with the UXP bridge enabled.',
+        requiredBridge: 'MCP Transcript Bridge (UXP)',
+        minimumPremiereVersion: '25.6'
+      };
+    }
+
+    try {
+      return await this.uxpBridge.execute('read_sequence_transcription', { sequenceId });
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+        requiredBridge: 'MCP Transcript Bridge (UXP)',
+        minimumPremiereVersion: '25.6'
+      };
+    }
   }
 
   private async deleteSequence(sequenceId: string): Promise<any> {

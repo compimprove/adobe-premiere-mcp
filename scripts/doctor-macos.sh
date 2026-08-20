@@ -13,6 +13,8 @@ DIST_ENTRY="$REPO_ROOT/dist/index.js"
 CEP_TARGET_DIR="$HOME/Library/Application Support/Adobe/CEP/extensions/MCPBridgeCEP"
 CLAUDE_CONFIG_PATH="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
 TEMP_DIR="/tmp/premiere-mcp-bridge"
+UXP_PLUGIN_DIR="$REPO_ROOT/uxp-plugin"
+UXP_STATUS_FILE="$TEMP_DIR/uxp/status.json"
 FAILURES=0
 
 pass() {
@@ -60,6 +62,18 @@ if [[ -d "$TEMP_DIR" ]]; then
   pass "Bridge temp directory exists at $TEMP_DIR"
 else
   fail "Bridge temp directory missing at $TEMP_DIR"
+fi
+
+if [[ -f "$UXP_PLUGIN_DIR/manifest.json" && -f "$UXP_PLUGIN_DIR/bridge.js" ]]; then
+  pass "UXP transcript helper source is available at $UXP_PLUGIN_DIR"
+else
+  fail "UXP transcript helper source is incomplete at $UXP_PLUGIN_DIR"
+fi
+
+if [[ -f "$UXP_STATUS_FILE" ]]; then
+  pass "UXP transcript helper heartbeat found at $UXP_STATUS_FILE"
+else
+  info "UXP transcript helper is not running (required only for read_sequence_transcription)."
 fi
 
 for csxs_version in 12 11 10; do
@@ -137,6 +151,7 @@ fi
 
 info "Premiere panel check must still be done manually inside Premiere Pro."
 info "Open Window > Extensions > MCP Bridge (CEP), then click Test Connection."
+info "For transcription, load uxp-plugin in Adobe UXP Developer Tool, open Window > UXP Plugins > MCP Transcript Bridge, select $TEMP_DIR, then click Start Bridge."
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo

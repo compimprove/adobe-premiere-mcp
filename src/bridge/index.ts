@@ -496,6 +496,10 @@ export class PremiereProBridge implements PremiereProTransport {
     }
   }
 
+  getTempDirectory(): string {
+    return this.tempDir;
+  }
+
   private async setupTempDirectory(): Promise<void> {
     try {
       await fs.mkdir(this.tempDir, { recursive: true, mode: 0o700 }); // Restrict to owner only

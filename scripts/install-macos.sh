@@ -24,6 +24,7 @@ CEP_EXTENSIONS_DIR="$HOME/Library/Application Support/Adobe/CEP/extensions"
 CEP_TARGET_DIR="$CEP_EXTENSIONS_DIR/MCPBridgeCEP"
 CLAUDE_CONFIG_PATH="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
 TEMP_DIR="/tmp/premiere-mcp-bridge"
+UXP_BRIDGE_DIR="$TEMP_DIR/uxp"
 DIST_ENTRY="$REPO_ROOT/dist/index.js"
 
 if ! command -v node >/dev/null 2>&1; then
@@ -63,7 +64,7 @@ rm -rf "$CEP_TARGET_DIR"
 cp -R "$REPO_ROOT/cep-plugin" "$CEP_TARGET_DIR"
 
 echo "Preparing bridge temp directory..."
-mkdir -p "$TEMP_DIR"
+mkdir -p "$UXP_BRIDGE_DIR/commands" "$UXP_BRIDGE_DIR/responses"
 
 echo "Updating Claude Desktop config..."
 mkdir -p "$(dirname "$CLAUDE_CONFIG_PATH")"
@@ -115,3 +116,5 @@ echo "2. Restart Premiere Pro."
 echo "3. Open Window > Extensions > MCP Bridge (CEP)."
 echo "4. Set Temp Directory to $TEMP_DIR."
 echo "5. Click Save Configuration, then Start Bridge, then Test Connection."
+echo "6. For transcription reading, load $REPO_ROOT/uxp-plugin in Adobe UXP Developer Tool."
+echo "7. In Window > UXP Plugins > MCP Transcript Bridge, enter $TEMP_DIR, click Save bridge root, then Start Bridge."

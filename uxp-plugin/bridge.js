@@ -1,510 +1,536 @@
-/**
- * MCP Premiere Pro Bridge (UXP Compatible)
+/* MCP Transcript Bridge (UXP)
  *
- * This script handles communication between the MCP server and Adobe Premiere Pro
- * through the UXP plugin system.
+ * This panel is deliberately a narrow companion to the CEP bridge. It reads
+ * only the Premiere APIs that are unavailable to ExtendScript and communicates
+ * with the MCP server through uxp/commands and uxp/responses below a
+ * user-authorized bridge root.
  */
-
-// UXP APIs
-const { storage, host } = require('uxp');
+const { storage, host, versions, entrypoints } = require('uxp');
 const { localFileSystem } = storage;
-const { app } = require('premiere');
+const ppro = require('premierepro');
 
-class MCPPremiereBridge {
-    constructor() {
-        this.isConnected = false;
-        this.mcpServerPort = 3000;
-        this.tempDirectory = '/tmp/premiere-mcp-bridge';
-        this.commandQueue = [];
-        this.isProcessing = false;
-        this.pollingInterval = null;
+const PROTOCOL_VERSION = 1;
+const TICKS_PER_SECOND = 254016000000;
+const POLL_INTERVAL_MS = 500;
+const HEARTBEAT_INTERVAL_MS = 5000;
+const ROOT_PATH_KEY = 'mcp_transcript_bridge_root_path';
+const DEFAULT_BRIDGE_ROOT = '/tmp/premiere-mcp-bridge';
 
-        // UXP-specific
-        this.tempFolderToken = null;
+function secondsFromTime(value) {
+  if (typeof value === 'number') return Math.abs(value) > 1000000 ? value / TICKS_PER_SECOND : value;
+  if (!value || typeof value !== 'object') return null;
+  for (const key of ['seconds', 'second', 'timeInSeconds']) {
+    if (typeof value[key] === 'number') return value[key];
+  }
+  for (const key of ['ticks', 'tickCount']) {
+    if (value[key] !== undefined && value[key] !== null) {
+      const ticks = Number(value[key]);
+      if (Number.isFinite(ticks)) return ticks / TICKS_PER_SECOND;
     }
-
-    async init() {
-        try {
-            this.log('Initializing MCP Premiere Pro Bridge (UXP)...', 'info');
-            await this.loadConfig();
-            this.updateUI();
-            this.log('Bridge initialized successfully', 'info');
-        } catch (error) {
-            this.log(`Initialization error: ${error.message}`, 'error');
-        }
-    }
-
-    async setupFileWatcher() {
-        try {
-            // In UXP, we need to request folder access
-            if (!this.tempFolderToken) {
-                this.log('Requesting access to temp directory...', 'info');
-                this.tempFolderToken = await localFileSystem.getFolder();
-                this.tempDirectory = this.tempFolderToken.nativePath;
-
-                // Update UI with selected path
-                const tempInput = document.getElementById('tempDirectory');
-                if (tempInput) {
-                    tempInput.value = this.tempDirectory;
-                }
-            }
-
-            this.log(`Watching temp directory: ${this.tempDirectory}`, 'info');
-        } catch (error) {
-            this.log(`Error setting up file watcher: ${error.message}`, 'error');
-        }
-    }
-
-    async watchDirectory() {
-        if (!this.tempFolderToken) {
-            this.log('Temp folder not set. Click "Select Temp Folder" first.', 'warning');
-            return;
-        }
-
-        try {
-            const entries = await this.tempFolderToken.getEntries();
-
-            for (const entry of entries) {
-                if (entry.isFile && entry.name.startsWith('command-') && entry.name.endsWith('.json')) {
-                    await this.processCommandFile(entry);
-                }
-            }
-        } catch (error) {
-            this.log(`Error watching directory: ${error.message}`, 'error');
-        }
-    }
-
-    async processCommandFile(fileEntry) {
-        try {
-            // Read command file
-            const fileContent = await fileEntry.read();
-            const command = JSON.parse(fileContent);
-
-            this.log(`Processing command: ${command.id}`, 'info');
-            this.addToQueue(command);
-
-            // Execute the command
-            const result = await this.executeCommand(command);
-
-            // Write response file
-            const responseFileName = fileEntry.name.replace('command-', 'response-');
-            const responseFile = await this.tempFolderToken.createFile(responseFileName, { overwrite: true });
-            await responseFile.write(JSON.stringify(result, null, 2));
-
-            // Delete command file
-            await fileEntry.delete();
-
-            this.log(`Command completed: ${command.id}`, 'info');
-            this.updateCommandStatus(command.id, 'completed');
-
-        } catch (error) {
-            this.log(`Error processing command: ${error.message}`, 'error');
-
-            // Write error response
-            try {
-                const responseFileName = fileEntry.name.replace('command-', 'response-');
-                const responseFile = await this.tempFolderToken.createFile(responseFileName, { overwrite: true });
-                await responseFile.write(JSON.stringify({
-                    error: error.message,
-                    timestamp: new Date().toISOString()
-                }, null, 2));
-            } catch (writeError) {
-                this.log(`Error writing error response: ${writeError.message}`, 'error');
-            }
-        }
-    }
-
-    async executeCommand(command) {
-        this.updateCommandStatus(command.id, 'executing');
-
-        try {
-            // Execute the ExtendScript code
-            const result = await this.executeExtendScript(command.script);
-            return {
-                success: true,
-                result: result,
-                timestamp: new Date().toISOString()
-            };
-        } catch (error) {
-            this.log(`ExtendScript execution error: ${error.message}`, 'error');
-            throw error;
-        }
-    }
-
-    async executeExtendScript(script) {
-        return new Promise((resolve, reject) => {
-            try {
-                // Validate script before execution
-                if (!this.validateScript(script)) {
-                    reject(new Error('Script validation failed: potentially unsafe script'));
-                    return;
-                }
-
-                // UXP's method to execute ExtendScript
-                if (typeof app !== 'undefined') {
-                    // For UXP, we use app.executeExtendScript or similar
-                    // Note: API availability depends on Premiere Pro version
-
-                    // Try different methods based on what's available
-                    if (app.executeExtendScript) {
-                        app.executeExtendScript(script)
-                            .then(result => {
-                                try {
-                                    const parsed = JSON.parse(result);
-                                    resolve(parsed);
-                                } catch (e) {
-                                    resolve(result);
-                                }
-                            })
-                            .catch(error => reject(error));
-                    } else if (app.evalScript) {
-                        // Alternative method
-                        app.evalScript(script)
-                            .then(result => {
-                                try {
-                                    const parsed = JSON.parse(result);
-                                    resolve(parsed);
-                                } catch (e) {
-                                    resolve(result);
-                                }
-                            })
-                            .catch(error => reject(error));
-                    } else {
-                        reject(new Error('ExtendScript execution not available in this Premiere Pro version'));
-                    }
-                } else {
-                    reject(new Error('Premiere Pro app object not available'));
-                }
-            } catch (error) {
-                reject(error);
-            }
-        });
-    }
-
-    validateScript(script) {
-        if (!script || typeof script !== 'string') {
-            return false;
-        }
-
-        // Block obviously dangerous patterns
-        const dangerousPatterns = [
-            /eval\s*\(/i,
-            /\bnew\s+Function\s*\(/i,
-            /\brequire\s*\(/i,
-            /\b__dirname\b/i,
-            /\b__filename\b/i,
-            /\bprocess\./i,
-            /\bchild_process\b/i,
-            /fs\.(unlink|rm|rmdir|writeFile)/i,
-        ];
-
-        for (const pattern of dangerousPatterns) {
-            if (pattern.test(script)) {
-                this.log(`Script blocked: contains dangerous pattern ${pattern}`, 'warning');
-                return false;
-            }
-        }
-
-        // Script length limit (prevent DoS)
-        if (script.length > 500000) { // 500KB limit
-            this.log('Script blocked: exceeds size limit', 'warning');
-            return false;
-        }
-
-        return true;
-    }
-
-    startCommandPolling() {
-        // Poll for new commands every 500ms
-        if (this.pollingInterval) {
-            clearInterval(this.pollingInterval);
-        }
-
-        this.pollingInterval = setInterval(async () => {
-            if (!this.isProcessing && this.tempFolderToken) {
-                await this.checkForCommands();
-            }
-        }, 500);
-
-        this.log('Command polling started', 'info');
-    }
-
-    stopCommandPolling() {
-        if (this.pollingInterval) {
-            clearInterval(this.pollingInterval);
-            this.pollingInterval = null;
-            this.log('Command polling stopped', 'info');
-        }
-    }
-
-    async checkForCommands() {
-        if (this.tempFolderToken) {
-            await this.watchDirectory();
-        }
-    }
-
-    addToQueue(command) {
-        this.commandQueue.push({
-            id: command.id,
-            status: 'pending',
-            timestamp: new Date().toISOString(),
-            script: command.script.substring(0, 50) + '...'
-        });
-        this.updateCommandQueueUI();
-    }
-
-    updateCommandStatus(commandId, status) {
-        const command = this.commandQueue.find(cmd => cmd.id === commandId);
-        if (command) {
-            command.status = status;
-            this.updateCommandQueueUI();
-        }
-    }
-
-    updateCommandQueueUI() {
-        const queueElement = document.getElementById('commandQueue');
-        if (queueElement && this.commandQueue.length > 0) {
-            queueElement.innerHTML = this.commandQueue
-                .slice(-5) // Show last 5 commands
-                .map(cmd => `
-                    <div class="command-item">
-                        <span>${cmd.script}</span>
-                        <span class="command-status ${cmd.status}">${cmd.status}</span>
-                    </div>
-                `).join('');
-        }
-    }
-
-    async loadConfig() {
-        try {
-            // UXP localStorage for simple config
-            const savedTempPath = localStorage.getItem('mcp_temp_directory');
-            const savedServerPort = localStorage.getItem('mcp_server_port');
-
-            if (savedTempPath) {
-                this.tempDirectory = savedTempPath;
-                const tempInput = document.getElementById('tempDirectory');
-                if (tempInput) tempInput.value = savedTempPath;
-            }
-
-            if (savedServerPort) {
-                this.mcpServerPort = parseInt(savedServerPort);
-                const portInput = document.getElementById('serverPort');
-                if (portInput) portInput.value = savedServerPort;
-            }
-
-            this.log('Configuration loaded', 'info');
-        } catch (error) {
-            this.log(`Error loading config: ${error.message}`, 'warning');
-        }
-    }
-
-    saveConfig() {
-        try {
-            const serverPort = document.getElementById('serverPort')?.value || '3000';
-            const tempDirectory = document.getElementById('tempDirectory')?.value || this.tempDirectory;
-
-            localStorage.setItem('mcp_server_port', serverPort);
-            localStorage.setItem('mcp_temp_directory', tempDirectory);
-
-            this.mcpServerPort = parseInt(serverPort);
-            this.tempDirectory = tempDirectory;
-
-            this.log('Configuration saved', 'info');
-        } catch (error) {
-            this.log(`Error saving config: ${error.message}`, 'error');
-        }
-    }
-
-    async selectTempFolder() {
-        try {
-            this.tempFolderToken = await localFileSystem.getFolder();
-            this.tempDirectory = this.tempFolderToken.nativePath;
-
-            const tempInput = document.getElementById('tempDirectory');
-            if (tempInput) {
-                tempInput.value = this.tempDirectory;
-            }
-
-            this.saveConfig();
-            this.log(`Temp folder selected: ${this.tempDirectory}`, 'info');
-        } catch (error) {
-            this.log(`Error selecting folder: ${error.message}`, 'error');
-        }
-    }
-
-    async startBridge() {
-        this.log('Starting MCP Bridge...', 'info');
-
-        if (!this.tempFolderToken) {
-            this.log('Please select temp folder first', 'warning');
-            await this.selectTempFolder();
-            if (!this.tempFolderToken) {
-                this.log('Cannot start without temp folder', 'error');
-                return;
-            }
-        }
-
-        this.isConnected = true;
-        this.updateUI();
-
-        // Start file watching
-        this.startCommandPolling();
-
-        // Test Premiere Pro connection
-        await this.testPremiereConnection();
-    }
-
-    stopBridge() {
-        this.log('Stopping MCP Bridge...', 'info');
-        this.isConnected = false;
-        this.stopCommandPolling();
-        this.updateUI();
-    }
-
-    async testConnection() {
-        this.log('Testing connections...', 'info');
-        await this.testPremiereConnection();
-    }
-
-    async testPremiereConnection() {
-        try {
-            // Test basic Premiere Pro access
-            const script = `
-                (function() {
-                    try {
-                        return JSON.stringify({
-                            appVersion: app.version,
-                            projectName: app.project ? app.project.name : 'No project open',
-                            timestamp: new Date().toISOString()
-                        });
-                    } catch(e) {
-                        return JSON.stringify({ error: String(e) });
-                    }
-                })();
-            `;
-
-            const result = await this.executeExtendScript(script);
-            this.log(`Premiere Pro connection successful: ${JSON.stringify(result)}`, 'info');
-            this.updateServerStatus(true);
-        } catch (error) {
-            this.log(`Premiere Pro connection failed: ${error.message}`, 'error');
-            this.updateServerStatus(false);
-        }
-    }
-
-    updateUI() {
-        // Update connection status
-        const connectionStatus = document.getElementById('connectionStatus');
-        const connectionText = document.getElementById('connectionText');
-
-        if (connectionStatus && connectionText) {
-            if (this.isConnected) {
-                connectionStatus.className = 'status-dot connected';
-                connectionText.textContent = 'Connected';
-            } else {
-                connectionStatus.className = 'status-dot disconnected';
-                connectionText.textContent = 'Disconnected';
-            }
-        }
-
-        // Update buttons
-        const startButton = document.getElementById('startButton');
-        const stopButton = document.getElementById('stopButton');
-
-        if (startButton) startButton.disabled = this.isConnected;
-        if (stopButton) stopButton.disabled = !this.isConnected;
-    }
-
-    updateServerStatus(isRunning) {
-        const serverStatus = document.getElementById('serverStatus');
-        const serverText = document.getElementById('serverText');
-
-        if (serverStatus && serverText) {
-            if (isRunning) {
-                serverStatus.className = 'status-dot connected';
-                serverText.textContent = 'Premiere Pro: Connected';
-            } else {
-                serverStatus.className = 'status-dot disconnected';
-                serverText.textContent = 'Premiere Pro: Not Connected';
-            }
-        }
-    }
-
-    log(message, level = 'info') {
-        const timestamp = new Date().toISOString();
-        const logEntry = `[${timestamp}] ${message}`;
-
-        // Add to UI log
-        const logContainer = document.getElementById('logContainer');
-        if (logContainer) {
-            const logElement = document.createElement('div');
-            logElement.className = `log-entry ${level}`;
-            logElement.textContent = logEntry;
-
-            logContainer.appendChild(logElement);
-            logContainer.scrollTop = logContainer.scrollHeight;
-
-            // Keep only last 100 entries
-            while (logContainer.children.length > 100) {
-                logContainer.removeChild(logContainer.firstChild);
-            }
-        }
-
-        // Console log
-        console.log(logEntry);
-    }
-
-    clearLog() {
-        const logContainer = document.getElementById('logContainer');
-        if (logContainer) {
-            logContainer.innerHTML = '<div class="log-entry info">Log cleared</div>';
-        }
-    }
+  }
+  return null;
 }
 
-// Global bridge instance
-let bridge = null;
-
-// Global functions called by the HTML
-function startBridge() {
-    if (bridge) {
-        bridge.startBridge();
+function transcriptTime(value) {
+  if (typeof value === 'number') return Math.abs(value) > 1000000 ? value / TICKS_PER_SECOND : value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) return transcriptTime(numeric);
+    // A few transcript interchange variants use HH:MM:SS.mmm rather than a
+    // numeric offset. Accept both colon and semicolon separators while keeping
+    // the result in seconds.
+    const match = value.trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:[.,](\d+))?$/);
+    if (match) {
+      const hours = Number(match[1] || 0);
+      const minutes = Number(match[2]);
+      const seconds = Number(match[3]);
+      const fraction = Number(`0.${match[4] || '0'}`);
+      return hours * 3600 + minutes * 60 + seconds + fraction;
     }
+  }
+  if (value && typeof value === 'object') return secondsFromTime(value);
+  return null;
 }
 
-function stopBridge() {
-    if (bridge) {
-        bridge.stopBridge();
-    }
+function firstText(object) {
+  for (const key of ['text', 'content', 'transcriptText', 'value']) {
+    if (typeof object[key] === 'string' && object[key].trim()) return object[key].trim();
+  }
+  return null;
 }
 
-function testConnection() {
-    if (bridge) {
-        bridge.testConnection();
-    }
+function firstTime(object, keys) {
+  for (const key of keys) {
+    const value = transcriptTime(object[key]);
+    if (value !== null && Number.isFinite(value)) return value;
+  }
+  return null;
 }
 
-function saveConfig() {
-    if (bridge) {
-        bridge.saveConfig();
-    }
+function endFromOffsetAndDuration(object) {
+  const start = firstTime(object, [
+    'start', 'startTime', 'startSeconds', 'startTicks', 'start_time',
+    'startTimeInSeconds', 'startTimeInTicks', 'offset', 'offsetSeconds',
+    'offsetTicks', 'begin', 'beginTime', 'beginTimeSeconds'
+  ]);
+  const duration = firstTime(object, ['duration', 'durationSeconds', 'durationTicks', 'length', 'lengthSeconds', 'lengthTicks']);
+  return start !== null && duration !== null && duration > 0 ? { start, end: start + duration } : null;
 }
 
-function clearLog() {
-    if (bridge) {
-        bridge.clearLog();
-    }
+function textFromWords(object) {
+  if (!Array.isArray(object.words)) return null;
+  const words = object.words.map(firstText).filter(Boolean);
+  return words.length ? words.join(' ') : null;
 }
 
-function selectTempFolder() {
-    if (bridge) {
-        bridge.selectTempFolder();
+// Keep diagnostics useful without copying a user's transcript text into logs
+// or files. This tells us the Adobe JSON's structural shape if a future build
+// changes its field names.
+function describeTranscriptShape(json) {
+  const paths = new Set();
+  const visit = (value, path, depth) => {
+    if (!value || typeof value !== 'object' || depth > 5 || paths.size >= 40) return;
+    if (Array.isArray(value)) {
+      paths.add(`${path || '$'}[]`);
+      value.slice(0, 2).forEach(entry => visit(entry, `${path || '$'}[]`, depth + 1));
+      return;
     }
+    const keys = Object.keys(value).sort();
+    paths.add(`${path || '$'}{${keys.join(',')}}`);
+    keys.slice(0, 20).forEach(key => visit(value[key], `${path || '$'}.${key}`, depth + 1));
+  };
+  visit(json, '', 0);
+  return [...paths].join(' | ');
 }
 
-// Initialize the bridge when the page loads
-document.addEventListener('DOMContentLoaded', async () => {
-    bridge = new MCPPremiereBridge();
-    await bridge.init();
+// Adobe returns a JSON TextSegments payload. The public API does not promise a
+// stable, flattened wire shape, so accept the documented segment conventions
+// and surface a per-clip warning if no usable timed segments can be found.
+function extractTranscriptSegments(json) {
+  const output = [];
+  const seen = new Set();
+  const visit = (value) => {
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    const text = firstText(value) || textFromWords(value);
+    const start = firstTime(value, [
+      'start', 'startTime', 'startSeconds', 'startTicks', 'start_time',
+      'startTimeInSeconds', 'startTimeInTicks', 'begin', 'beginTime'
+    ]);
+    const end = firstTime(value, [
+      'end', 'endTime', 'endSeconds', 'endTicks', 'end_time',
+      'endTimeInSeconds', 'endTimeInTicks', 'finish', 'finishTime'
+    ]);
+    const hasCompleteSegment = text && start !== null && end !== null && end > start;
+    if (hasCompleteSegment) output.push({ start, end, text });
+    const offsetTiming = text && (start === null || end === null) ? endFromOffsetAndDuration(value) : null;
+    if (text && offsetTiming) output.push({ ...offsetTiming, text });
+    // Adobe's export schema is intentionally not specified. Walk every child
+    // object so a nested TextSegments container is not missed simply because
+    // its key changed between Premiere releases.
+    Object.entries(value).forEach(([key, child]) => {
+      // A parent segment with its own timing represents its words as one
+      // coherent spoken phrase; don't emit that same phrase word-by-word.
+      if ((hasCompleteSegment || offsetTiming) && key === 'words') return;
+      if (child && typeof child === 'object') visit(child);
+    });
+  };
+  visit(json);
+  return output.filter((segment, index, all) => all.findIndex(other =>
+    other.start === segment.start && other.end === segment.end && other.text === segment.text
+  ) === index);
+}
+
+function mergeIntervals(intervals) {
+  const sorted = intervals
+    .filter(interval => interval.end > interval.start)
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  for (const interval of sorted) {
+    const previous = merged[merged.length - 1];
+    if (previous && interval.start <= previous.end + 0.001) previous.end = Math.max(previous.end, interval.end);
+    else merged.push({ start: interval.start, end: interval.end });
+  }
+  return merged;
+}
+
+function intervalDuration(intervals) {
+  return intervals.reduce((total, interval) => total + (interval.end - interval.start), 0);
+}
+
+class TranscriptBridge {
+  constructor() {
+    this.rootFolder = null;
+    this.commandFolder = null;
+    this.responseFolder = null;
+    this.statusFolder = null;
+    this.running = false;
+    this.processing = false;
+    this.pollTimer = null;
+    this.heartbeatTimer = null;
+  }
+
+  async init() {
+    this.log('MCP Transcript Bridge loaded.');
+    await this.restoreRootFolder();
+    this.updateUi();
+  }
+
+  async restoreRootFolder() {
+    const path = localStorage.getItem(ROOT_PATH_KEY) || DEFAULT_BRIDGE_ROOT;
+    document.getElementById('bridgeRoot').value = path;
+  }
+
+  async configureRootPath(rawPath) {
+    const path = String(rawPath || '').trim().replace(/\/+$/, '') || DEFAULT_BRIDGE_ROOT;
+    try {
+      // localFileSystem fullAccess is intentional: this CEP-style configuration
+      // accepts a known absolute bridge path instead of forcing a folder picker.
+      // macOS exposes /tmp as a symlink to /private/tmp. CEP follows that
+      // symlink, but some UXP builds do not when resolving file: URLs.
+      const filesystemPath = path === '/tmp' || path.startsWith('/tmp/')
+        ? `/private${path}`
+        : path;
+      const url = filesystemPath.startsWith('file:') ? filesystemPath : `file:${filesystemPath}`;
+      const folder = await localFileSystem.getEntryWithUrl(url);
+      if (!folder.isFolder) throw new Error('Bridge root is not a folder.');
+      await this.configureRoot(folder, path);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Cannot open bridge root ${path}. ${detail}`);
+    }
+  }
+
+  async ensureFolder(parent, name) {
+    try {
+      const entry = await parent.getEntry(name);
+      if (!entry.isFolder) throw new Error(`${name} exists but is not a folder`);
+      return entry;
+    } catch (_) {
+      return parent.createFolder(name);
+    }
+  }
+
+  async configureRoot(folder, path) {
+    this.rootFolder = folder;
+    const uxpFolder = await this.ensureFolder(folder, 'uxp');
+    this.commandFolder = await this.ensureFolder(uxpFolder, 'commands');
+    this.responseFolder = await this.ensureFolder(uxpFolder, 'responses');
+    this.statusFolder = uxpFolder;
+    localStorage.setItem(ROOT_PATH_KEY, path);
+    document.getElementById('bridgeRoot').value = path;
+    this.log(`Bridge root configured: ${folder.nativePath}`);
+    this.updateUi();
+  }
+
+  async start() {
+    const requestedPath = document.getElementById('bridgeRoot').value;
+    if (!this.rootFolder || requestedPath !== localStorage.getItem(ROOT_PATH_KEY)) await this.configureRootPath(requestedPath);
+    this.running = true;
+    this.pollTimer = setInterval(() => this.poll().catch(error => this.log(String(error), 'error')), POLL_INTERVAL_MS);
+    this.heartbeatTimer = setInterval(() => this.writeHeartbeat().catch(error => this.log(String(error), 'error')), HEARTBEAT_INTERVAL_MS);
+    await this.writeHeartbeat();
+    this.updateUi();
+    this.log('Transcript bridge started.');
+  }
+
+  stop() {
+    this.running = false;
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.pollTimer = null;
+    this.heartbeatTimer = null;
+    this.updateUi();
+    this.log('Transcript bridge stopped.');
+  }
+
+  async poll() {
+    if (!this.running || this.processing || !this.commandFolder) return;
+    const entries = await this.commandFolder.getEntries();
+    const commandFiles = entries
+      .filter(entry => entry.isFile && /^command-[A-Za-z0-9-]+\.json$/.test(entry.name))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (!commandFiles.length) return;
+    this.processing = true;
+    try {
+      await this.processCommandFile(commandFiles[0]);
+    } finally {
+      this.processing = false;
+    }
+  }
+
+  async processCommandFile(file) {
+    let command = null;
+    try {
+      command = JSON.parse(await file.read());
+      if (!command || command.protocolVersion !== PROTOCOL_VERSION || !command.id || typeof command.operation !== 'string') {
+        throw new Error('Invalid UXP command envelope.');
+      }
+      const result = await this.executeCommand(command);
+      await this.writeResponse(command.id, { id: command.id, protocolVersion: PROTOCOL_VERSION, success: true, result });
+      this.log(`Completed ${command.operation}.`);
+    } catch (error) {
+      const id = command && command.id ? command.id : file.name.replace(/^command-/, '').replace(/\.json$/, '');
+      await this.writeResponse(id, {
+        id,
+        protocolVersion: PROTOCOL_VERSION,
+        success: false,
+        error: error instanceof Error ? error.message : String(error)
+      });
+      this.log(`Command failed: ${error instanceof Error ? error.message : String(error)}`, 'error');
+    } finally {
+      try { await file.delete(); } catch (_) { /* Node will clean stale commands too. */ }
+    }
+  }
+
+  async writeResponse(id, payload) {
+    const file = await this.responseFolder.createFile(`response-${id}.json`, { overwrite: true });
+    await file.write(JSON.stringify(payload));
+  }
+
+  async executeCommand(command) {
+    if (command.operation === 'read_sequence_transcription') {
+      return this.readSequenceTranscription(command.args || {});
+    }
+    throw new Error(`Unsupported UXP operation: ${command.operation}`);
+  }
+
+  async findSequence(project, sequenceId) {
+    if (!sequenceId) return project.getActiveSequence();
+    try {
+      const sequence = await project.getSequence(sequenceId);
+      if (sequence) return sequence;
+    } catch (_) { /* Check all sequences for older builds that reject a string GUID. */ }
+    const sequences = await project.getSequences();
+    return sequences.find(sequence => String(sequence.guid) === String(sequenceId)) || null;
+  }
+
+  async collectTrackItems(sequence, kind) {
+    const count = kind === 'video' ? await sequence.getVideoTrackCount() : await sequence.getAudioTrackCount();
+    const results = [];
+    for (let index = 0; index < count; index++) {
+      const track = kind === 'video' ? await sequence.getVideoTrack(index) : await sequence.getAudioTrack(index);
+      const items = await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false);
+      for (const item of items) results.push({ item, kind, trackIndex: index });
+    }
+    return results;
+  }
+
+  async classifyItem(candidate) {
+    const { item, kind, trackIndex } = candidate;
+    const projectItem = await item.getProjectItem();
+    const sourceProjectItemId = await projectItem.getId();
+    const sourceClipName = await item.getName();
+    const start = secondsFromTime(await item.getStartTime());
+    const end = secondsFromTime(await item.getEndTime());
+    const sourceIn = secondsFromTime(await item.getInPoint());
+    const sourceOut = secondsFromTime(await item.getOutPoint());
+    const base = { sourceProjectItemId, sourceClipName, start, end, sourceIn, sourceOut, trackType: kind, trackIndex };
+    if ([start, end, sourceIn, sourceOut].some(value => value === null)) return { unsupported: { ...base, reason: 'unreadable_timing' } };
+
+    const clipProjectItem = ppro.ClipProjectItem.cast(projectItem);
+    if (await clipProjectItem.isSequence()) return { unsupported: { ...base, reason: 'nested_sequence' } };
+    if (await clipProjectItem.isMulticamClip()) return { unsupported: { ...base, reason: 'multicam_clip' } };
+    const speed = await item.getSpeed();
+    if (Number(speed) !== 1) return { unsupported: { ...base, reason: 'speed_changed' } };
+    if (await item.isSpeedReversed()) return { unsupported: { ...base, reason: 'reversed_clip' } };
+    return { regular: { ...base, clipProjectItem } };
+  }
+
+  async readSequenceTranscription(args) {
+    const project = await ppro.Project.getActiveProject();
+    if (!project) throw new Error('No active Premiere project.');
+    const sequence = await this.findSequence(project, args.sequenceId);
+    if (!sequence) throw new Error(args.sequenceId ? `Sequence not found: ${args.sequenceId}` : 'No active sequence.');
+
+    const endTime = secondsFromTime(await sequence.getEndTime()) || 0;
+
+    // Premiere's Text panel can hold a transcript on the sequence itself. A
+    // sequence is represented by a ClipProjectItem in the project panel, and
+    // Transcript.exportToJSON accepts that item. Prefer this authoritative
+    // timeline transcript before trying source media (which is only a fallback
+    // for projects that transcribed each clip independently).
+    const sequenceTranscript = await this.readSequenceProjectItemTranscript(sequence);
+    if (sequenceTranscript.segments.length) {
+      const segments = sequenceTranscript.segments.map(segment => ({
+        start: segment.start,
+        end: segment.end,
+        text: segment.text,
+        sourceProjectItemId: sequenceTranscript.projectItemId,
+        sourceClipName: sequence.name
+      })).filter(segment => segment.end > segment.start && segment.start < endTime)
+        .map(segment => ({ ...segment, start: Math.max(0, segment.start), end: Math.min(endTime, segment.end) }));
+      const transcriptIntervals = segments.map(segment => ({ start: segment.start, end: segment.end }));
+      return {
+        success: true,
+        partial: false,
+        sequenceId: String(sequence.guid),
+        sequenceName: sequence.name,
+        durationSeconds: endTime,
+        transcriptScope: 'sequence',
+        segments,
+        sourceTranscriptCoverageSeconds: intervalDuration(mergeIntervals(transcriptIntervals)),
+        uncoveredIntervals: [],
+        clipsWithoutTranscript: [],
+        unsupportedClips: [],
+        warnings: []
+      };
+    }
+
+    const candidates = [
+      ...(await this.collectTrackItems(sequence, 'video')),
+      ...(await this.collectTrackItems(sequence, 'audio'))
+    ];
+    const unique = new Map();
+    const unsupportedClips = [];
+    for (const candidate of candidates) {
+      const classified = await this.classifyItem(candidate);
+      if (classified.unsupported) {
+        unsupportedClips.push(classified.unsupported);
+        continue;
+      }
+      const clip = classified.regular;
+      const key = [clip.sourceProjectItemId, clip.start, clip.end, clip.sourceIn, clip.sourceOut].join('|');
+      // Linked audio/video commonly point at the same source and same edit; do
+      // not emit that transcript twice. Distinct overlapping source clips remain.
+      if (!unique.has(key)) unique.set(key, clip);
+    }
+
+    const segments = [];
+    const clipsWithoutTranscript = [];
+    const warnings = [];
+    const transcriptIntervals = [];
+    for (const clip of unique.values()) {
+      let raw;
+      try {
+        raw = await ppro.Transcript.exportToJSON(clip.clipProjectItem);
+      } catch (error) {
+        clipsWithoutTranscript.push({ ...this.publicClip(clip), reason: 'transcript_unavailable', error: String(error) });
+        continue;
+      }
+      let transcriptJson;
+      let sourceSegments;
+      try {
+        transcriptJson = JSON.parse(raw);
+        sourceSegments = extractTranscriptSegments(transcriptJson);
+      } catch (_) {
+        clipsWithoutTranscript.push({ ...this.publicClip(clip), reason: 'malformed_transcript_json' });
+        continue;
+      }
+      if (!sourceSegments.length) {
+        const jsonShape = describeTranscriptShape(transcriptJson);
+        clipsWithoutTranscript.push({ ...this.publicClip(clip), reason: 'no_timed_segments', jsonShape });
+        warnings.push(`No timed transcript segments were available for ${clip.sourceClipName}. JSON shape: ${jsonShape}`);
+        continue;
+      }
+      let contributed = false;
+      for (const segment of sourceSegments) {
+        const sourceStart = Math.max(segment.start, clip.sourceIn);
+        const sourceEnd = Math.min(segment.end, clip.sourceOut);
+        if (sourceEnd <= sourceStart) continue;
+        const start = clip.start + (sourceStart - clip.sourceIn);
+        const end = clip.start + (sourceEnd - clip.sourceIn);
+        segments.push({ start, end, text: segment.text, sourceProjectItemId: clip.sourceProjectItemId, sourceClipName: clip.sourceClipName });
+        transcriptIntervals.push({ start, end });
+        contributed = true;
+      }
+      if (!contributed) clipsWithoutTranscript.push({ ...this.publicClip(clip), reason: 'no_segments_in_source_range' });
+    }
+
+    segments.sort((a, b) => a.start - b.start || a.end - b.end || a.text.localeCompare(b.text));
+    const missingIntervals = [
+      ...clipsWithoutTranscript.map(clip => ({ start: clip.start, end: clip.end, reason: clip.reason })),
+      ...unsupportedClips.map(clip => ({ start: clip.start, end: clip.end, reason: clip.reason }))
+    ];
+    return {
+      success: true,
+      partial: missingIntervals.length > 0,
+      sequenceId: String(sequence.guid),
+      sequenceName: sequence.name,
+      durationSeconds: endTime,
+      transcriptScope: 'source_clips',
+      segments,
+      sourceTranscriptCoverageSeconds: intervalDuration(mergeIntervals(transcriptIntervals)),
+      uncoveredIntervals: missingIntervals,
+      clipsWithoutTranscript,
+      unsupportedClips,
+      warnings
+    };
+  }
+
+  async readSequenceProjectItemTranscript(sequence) {
+    let projectItemId = String(sequence.guid);
+    try {
+      const projectItem = await sequence.getProjectItem();
+      projectItemId = await projectItem.getId();
+      const sequenceClipProjectItem = ppro.ClipProjectItem.cast(projectItem);
+      const raw = await ppro.Transcript.exportToJSON(sequenceClipProjectItem);
+      const json = JSON.parse(raw);
+      return { projectItemId, segments: extractTranscriptSegments(json) };
+    } catch (error) {
+      // Sequence transcripts are not available from all Premiere builds or
+      // project states. The source-clip route below remains a useful fallback.
+      this.log(`Sequence transcript export unavailable; checking source clips. ${String(error)}`, 'info');
+      return { projectItemId, segments: [] };
+    }
+  }
+
+  publicClip(clip) {
+    const { clipProjectItem, ...publicClip } = clip;
+    return publicClip;
+  }
+
+  async writeHeartbeat() {
+    if (!this.statusFolder) return;
+    const status = {
+      protocolVersion: PROTOCOL_VERSION,
+      running: this.running,
+      bridge: 'MCP Transcript Bridge (UXP)',
+      premiereVersion: host && host.version ? host.version : 'unknown',
+      uxpVersion: versions && versions.uxp ? versions.uxp : 'unknown',
+      timestamp: new Date().toISOString()
+    };
+    const file = await this.statusFolder.createFile('status.json', { overwrite: true });
+    await file.write(JSON.stringify(status));
+    document.getElementById('hostInfo').textContent = `Premiere ${status.premiereVersion} · UXP ${status.uxpVersion}`;
+  }
+
+  updateUi() {
+    document.getElementById('status').textContent = this.running ? 'Running' : 'Stopped';
+    document.getElementById('status').className = this.running ? 'ok' : 'muted';
+    document.getElementById('start').disabled = this.running;
+    document.getElementById('stop').disabled = !this.running;
+  }
+
+  log(message, level = 'info') {
+    const line = document.createElement('div');
+    line.className = level;
+    line.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+    const log = document.getElementById('log');
+    log.appendChild(line);
+    while (log.children.length > 60) log.removeChild(log.firstChild);
+    log.scrollTop = log.scrollHeight;
+    console.log(`[MCP Transcript Bridge] ${message}`);
+  }
+}
+
+let bridge;
+entrypoints.setup({
+  panels: {
+    'mcp-uxp-bridge-panel': {
+      show() {},
+      hide() {}
+    }
+  }
+});
+window.addEventListener('DOMContentLoaded', async () => {
+  bridge = new TranscriptBridge();
+  await bridge.init();
+  document.getElementById('save').addEventListener('click', () => bridge.configureRootPath(document.getElementById('bridgeRoot').value).catch(error => bridge.log(String(error), 'error')));
+  document.getElementById('start').addEventListener('click', () => bridge.start().catch(error => bridge.log(String(error), 'error')));
+  document.getElementById('stop').addEventListener('click', () => bridge.stop());
 });

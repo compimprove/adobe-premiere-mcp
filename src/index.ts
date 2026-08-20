@@ -7,6 +7,7 @@ import { PremiereProTools } from './tools/index.js';
 import { PremiereProResources } from './resources/index.js';
 import { PremiereProPrompts } from './prompts/index.js';
 import { PremiereProBridge } from './bridge/index.js';
+import { PremiereProUxpBridge } from './bridge/uxp.js';
 import { Logger } from './utils/logger.js';
 
 type ObjectJsonSchema = Record<string, unknown> & { type: 'object' };
@@ -17,13 +18,15 @@ class MCPPremiereProServer {
   private resources: PremiereProResources;
   private prompts: PremiereProPrompts;
   private bridge: PremiereProBridge;
+  private uxpBridge: PremiereProUxpBridge;
   private logger: Logger;
 
   constructor() {
     this.logger = new Logger('MCPPremiereProServer');
 
     this.bridge = new PremiereProBridge();
-    this.tools = new PremiereProTools(this.bridge);
+    this.uxpBridge = new PremiereProUxpBridge(this.bridge.getTempDirectory());
+    this.tools = new PremiereProTools(this.bridge, this.uxpBridge);
     this.resources = new PremiereProResources(this.bridge);
     this.prompts = new PremiereProPrompts();
   }
@@ -169,7 +172,7 @@ class MCPPremiereProServer {
 
   async start(): Promise<void> {
     try {
-      await this.bridge.initialize();
+      await Promise.all([this.bridge.initialize(), this.uxpBridge.initialize()]);
       this.logger.info('Adobe Premiere Pro bridge initialized');
       
       this.stdioHandle = serveStdio(() => this.buildServer(), {
@@ -188,7 +191,7 @@ class MCPPremiereProServer {
   async stop(): Promise<void> {
     try {
       await this.stdioHandle?.close();
-      await this.bridge.cleanup();
+      await Promise.all([this.bridge.cleanup(), this.uxpBridge.cleanup()]);
       this.logger.info('MCP Adobe Premiere Pro Server stopped');
     } catch (error) {
       this.logger.error('Error stopping server:', error);
