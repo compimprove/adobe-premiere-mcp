@@ -9,6 +9,7 @@ const packageJson = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'
 const zxpSignCommand = process.env.ZXP_SIGN_CMD;
 const certificatePath = process.env.ZXP_CERT_PATH;
 const certificatePassword = process.env.ZXP_CERT_PASSWORD;
+const timestampUrl = process.env.ZXP_TIMESTAMP_URL || 'http://timestamp.digicert.com/';
 const outputPath = process.env.ZXP_OUTPUT_PATH || join(root, 'release-artifacts', `MCPBridgeCEP-v${packageJson.version}-self-signed.zxp`);
 
 if (!zxpSignCommand || !existsSync(zxpSignCommand)) {
@@ -29,7 +30,11 @@ execFileSync(zxpSignCommand, [
   outputPath,
   certificatePath,
   certificatePassword,
+  '-tsa',
+  timestampUrl,
 ], { stdio: 'inherit' });
-await chmod(outputPath, 0o644);
-execFileSync(zxpSignCommand, ['-verify', outputPath], { stdio: 'inherit' });
+if (process.platform !== 'win32') {
+  await chmod(outputPath, 0o644);
+}
+execFileSync(zxpSignCommand, ['-verify', outputPath, '-certinfo'], { stdio: 'inherit' });
 console.log(`Signed ZXP created: ${outputPath}`);
