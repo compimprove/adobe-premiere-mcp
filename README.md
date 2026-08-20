@@ -9,9 +9,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-5fd3c6.svg)](LICENSE.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](https://nodejs.org/)
 [![MCP](https://img.shields.io/badge/MCP-local%20server-5fd3c6.svg)](https://modelcontextprotocol.io/)
-[![npm](https://img.shields.io/npm/v/adobe-premiere-pro-mcp.svg)](https://www.npmjs.com/package/adobe-premiere-pro-mcp)
-[![CEP](https://img.shields.io/badge/CEP-production-2ea44f.svg)](https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP#install)
-[![UXP](https://img.shields.io/badge/UXP-transcripts-f2c14e.svg)](https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP#install)
+[![npm](https://img.shields.io/npm/v/@compimprove/adobe-premiere-mcp.svg)](https://www.npmjs.com/package/@compimprove/adobe-premiere-mcp)
+[![CEP](https://img.shields.io/badge/CEP-production-2ea44f.svg)](https://github.com/compimprove/adobe-premiere-mcp#install)
+[![UXP](https://img.shields.io/badge/UXP-transcripts-f2c14e.svg)](https://github.com/compimprove/adobe-premiere-mcp#install)
 
 </div>
 
@@ -26,7 +26,7 @@
 The supported bridge is the included **CEP panel**. Install the npm package on the same computer as Premiere Pro and your MCP client:
 
 ```bash
-npm install -g adobe-premiere-pro-mcp
+npm install -g @compimprove/adobe-premiere-mcp
 premiere-pro-mcp --install-cep
 premiere-pro-mcp --doctor
 ```
@@ -94,8 +94,8 @@ The installer configures Claude Desktop on macOS and Claude Desktop plus GitHub 
 Use source setup when developing the MCP, modifying the CEP panel, or troubleshooting a package install:
 
 ```bash
-git clone https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP.git
-cd Adobe_Premiere_Pro_MCP
+git clone https://github.com/compimprove/adobe-premiere-mcp.git
+cd adobe-premiere-mcp
 npm install
 npm run build
 npm run setup:mac # macOS
@@ -169,13 +169,13 @@ High-level workflow tools included:
 If you want Codex, Claude Code, or another agent to handle installation, verification, and day-to-day usage correctly, install the included Agent Skill:
 
 ```bash
-npx skills add hetpatel-11/Adobe_Premiere_Pro_MCP --skill premiere-pro-mcp
+npx skills add compimprove/adobe-premiere-mcp --skill premiere-pro-mcp
 ```
 
 Or install directly from the skill path:
 
 ```bash
-npx skills add https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP/tree/main/skills/premiere-pro-mcp
+npx skills add https://github.com/compimprove/adobe-premiere-mcp/tree/main/skills/premiere-pro-mcp
 ```
 
 The skill teaches agents how to install the MCP, start and verify the CEP bridge, use the Premiere tools safely, import real media before editing, prefer sequence-aware operations, and run diagnostics when something fails.
@@ -186,7 +186,7 @@ For source installs, client-specific MCP configuration, Windows installer flags,
 
 The short version:
 
-1. Install with `npm install -g adobe-premiere-pro-mcp`, then run `premiere-pro-mcp --install-cep`.
+1. Install with `npm install -g @compimprove/adobe-premiere-mcp`, then run `premiere-pro-mcp --install-cep`.
 2. Restart Premiere Pro and your MCP client, then start `Window > Extensions > MCP Bridge (CEP)`.
 3. Run `premiere-pro-mcp --doctor`, then ask the client to call `verify_premiere_connection` without making changes.
 

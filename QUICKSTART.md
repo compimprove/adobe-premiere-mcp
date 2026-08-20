@@ -5,8 +5,8 @@ This is the shortest path to a working install.
 ## Claude Desktop (macOS)
 
 ```bash
-git clone https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP.git
-cd Adobe_Premiere_Pro_MCP
+git clone https://github.com/compimprove/adobe-premiere-mcp.git
+cd adobe-premiere-mcp
 npm run setup:mac
 ```
 
@@ -36,8 +36,8 @@ For better editing behavior, attach `premiere://config/get_instructions` before 
 ## GitHub Copilot / Claude Desktop (Windows)
 
 ```powershell
-git clone https://github.com/hetpatel-11/Adobe_Premiere_Pro_MCP.git
-cd Adobe_Premiere_Pro_MCP
+git clone https://github.com/compimprove/adobe-premiere-mcp.git
+cd adobe-premiere-mcp
 npm run setup:win
 ```
 

@@ -34,8 +34,8 @@ class MCPPremiereProServer {
   private buildServer(): Server {
     const server = new Server(
       {
-        name: 'adobe-premiere-pro-mcp',
-        version: '1.2.0',
+        name: '@compimprove/adobe-premiere-mcp',
+        version: '1.3.0',
         description: 'Model Context Protocol tools for Adobe Premiere Pro - AI-powered video editing'
       },
       {

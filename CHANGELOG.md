@@ -2,6 +2,17 @@
 
 All notable changes are documented here. Releases use semantic versioning.
 
+## [1.3.0] - 2026-08-20
+
+- Rebased the transcript bridge onto upstream v1.2.0, retaining its MCP v2 migration,
+  npm CLI distribution, Windows setup support, atomic CEP handoff, and security fixes.
+- Added `read_sequence_transcription`, backed by an independent Premiere Pro 25.6+
+  UXP helper that exports Speech-to-Text data and maps it onto sequence time.
+- Added a dedicated, timestamped Windows ZXP signing workflow for direct CEP
+  distribution while keeping the existing CEP editing bridge unchanged.
+- Moved fork distribution metadata to the `@compimprove/adobe-premiere-mcp` npm
+  identity and updated package, plugin, documentation, and support links accordingly.
+
 ## [1.2.0] - 2026-08-17
 
 - Fixed `add_marker`, `update_marker`, `delete_marker`, `list_markers`, `lock_track` and
