@@ -72,7 +72,6 @@
     "@modelcontextprotocol/server": "^2.0.0",
     "fs-extra": "^11.2.0",
     "path": "^0.12.7",
-    "ws": "^8.18.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -80,7 +79,6 @@
     "@types/fs-extra": "^11.0.4",
     "@types/jest": "^29.5.12",
     "@types/node": "^20.14.10",
-    "@types/ws": "^8.5.10",
     "@typescript-eslint/eslint-plugin": "^7.16.0",
     "@typescript-eslint/parser": "^7.16.0",
     "acorn": "^8.15.0",
