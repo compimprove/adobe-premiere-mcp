@@ -1,7 +1,7 @@
 {
   "id": "com.mcp.premiere.uxpbridge",
   "name": "MCP Transcript Bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "host": {
     "app": "premierepro",
     "minVersion": "25.6.0"

@@ -13,6 +13,7 @@ const PROTOCOL_VERSION = 1;
 const TICKS_PER_SECOND = 254016000000;
 const POLL_INTERVAL_MS = 500;
 const HEARTBEAT_INTERVAL_MS = 5000;
+const AUTO_START_RETRY_MS = 5000;
 const ROOT_PATH_KEY = 'mcp_transcript_bridge_root_path';
 const DEFAULT_BRIDGE_ROOT = '/tmp/premiere-mcp-bridge';
 
@@ -169,7 +170,10 @@ class TranscriptBridge {
     this.responseFolder = null;
     this.statusFolder = null;
     this.running = false;
+    this.starting = false;
     this.processing = false;
+    this.autoStartTimer = null;
+    this.autoStartWaiting = false;
     this.pollTimer = null;
     this.heartbeatTimer = null;
   }
@@ -227,9 +231,42 @@ class TranscriptBridge {
     this.updateUi();
   }
 
+  // The bridge root may not exist yet: macOS clears /tmp on reboot and the MCP
+  // server recreates it on launch. Keep trying until it opens or Stop is clicked.
+  async autoStart() {
+    this.autoStartTimer = null;
+    this.autoStartWaiting = true;
+    this.updateUi();
+    try {
+      await this.start();
+    } catch (error) {
+      if (!this.autoStartWaiting) return;
+      if (!this.autoStartLogged) {
+        this.autoStartLogged = true;
+        this.log(`Waiting for the bridge root. ${error instanceof Error ? error.message : String(error)}`, 'warning');
+      }
+      this.autoStartTimer = setTimeout(() => this.autoStart(), AUTO_START_RETRY_MS);
+    }
+  }
+
+  cancelAutoStart() {
+    if (this.autoStartTimer) clearTimeout(this.autoStartTimer);
+    this.autoStartTimer = null;
+    this.autoStartWaiting = false;
+  }
+
   async start() {
-    const requestedPath = document.getElementById('bridgeRoot').value;
-    if (!this.rootFolder || requestedPath !== localStorage.getItem(ROOT_PATH_KEY)) await this.configureRootPath(requestedPath);
+    if (this.running || this.starting) return;
+    this.starting = true;
+    this.stopRequested = false;
+    try {
+      const requestedPath = document.getElementById('bridgeRoot').value;
+      if (!this.rootFolder || requestedPath !== localStorage.getItem(ROOT_PATH_KEY)) await this.configureRootPath(requestedPath);
+    } finally {
+      this.starting = false;
+    }
+    this.cancelAutoStart();
+    if (this.stopRequested) return;
     this.running = true;
     this.pollTimer = setInterval(() => this.poll().catch(error => this.log(String(error), 'error')), POLL_INTERVAL_MS);
     this.heartbeatTimer = setInterval(() => this.writeHeartbeat().catch(error => this.log(String(error), 'error')), HEARTBEAT_INTERVAL_MS);
@@ -239,6 +276,8 @@ class TranscriptBridge {
   }
 
   stop() {
+    this.cancelAutoStart();
+    this.stopRequested = true;
     this.running = false;
     if (this.pollTimer) clearInterval(this.pollTimer);
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
@@ -500,10 +539,10 @@ class TranscriptBridge {
   }
 
   updateUi() {
-    document.getElementById('status').textContent = this.running ? 'Running' : 'Stopped';
+    document.getElementById('status').textContent = this.running ? 'Running' : this.autoStartWaiting ? 'Waiting for bridge root' : 'Stopped';
     document.getElementById('status').className = this.running ? 'ok' : 'muted';
     document.getElementById('start').disabled = this.running;
-    document.getElementById('stop').disabled = !this.running;
+    document.getElementById('stop').disabled = !this.running && !this.autoStartWaiting;
   }
 
   log(message, level = 'info') {
@@ -533,4 +572,5 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('save').addEventListener('click', () => bridge.configureRootPath(document.getElementById('bridgeRoot').value).catch(error => bridge.log(String(error), 'error')));
   document.getElementById('start').addEventListener('click', () => bridge.start().catch(error => bridge.log(String(error), 'error')));
   document.getElementById('stop').addEventListener('click', () => bridge.stop());
+  await bridge.autoStart();
 });

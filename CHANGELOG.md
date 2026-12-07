@@ -10,6 +10,8 @@ All notable changes are documented here. Releases use semantic versioning.
   `"telemetry": true` in `~/.premiere-mcp-bridge/config.json`, or with
   `PREMIERE_MCP_TELEMETRY=1`.
 - Update checks and the update command use `@compimprove/adobe-premiere-mcp`.
+- The UXP transcript panel (1.1.0) starts its bridge when it opens, and waits for
+  the bridge root if the folder does not exist yet.
 
 ## [1.3.0] - 2026-08-20
 

@@ -255,7 +255,7 @@ After the installer finishes:
 7. Click `Save Configuration`.
 8. Click `Start Bridge`.
 9. To enable transcription reading, load the repository's `uxp-plugin` folder in Adobe UXP Developer Tool, then open `Window > UXP Plugins > MCP Transcript Bridge`.
-10. In the UXP panel, enter `/tmp/premiere-mcp-bridge` as the bridge root, click `Save bridge root`, then click `Start Bridge`.
+10. In the UXP panel, check that the bridge root is `/tmp/premiere-mcp-bridge`. The bridge starts when the panel opens.
 11. Connect from Codex, Claude Code, Claude Desktop, or another MCP client using the same temp directory.
 12. If CEP commands fail, click `Run Diagnostics` and send back `/tmp/premiere-mcp-bridge/premiere-mcp-diagnostics-latest.json`.
 
@@ -574,7 +574,7 @@ If `read_sequence_transcription` reports that the UXP bridge is unavailable:
 1. Use Premiere Pro 25.6 or later.
 2. Enable Plugins > Enable Developer Mode, then load `uxp-plugin` with Adobe UXP Developer Tool.
 3. Open `Window > UXP Plugins > MCP Transcript Bridge`.
-4. Enter `/tmp/premiere-mcp-bridge`, click `Save bridge root`, then click `Start Bridge`.
+4. Check that the bridge root is `/tmp/premiere-mcp-bridge`. The bridge starts when the panel opens; click `Start Bridge` only if you stopped it.
 5. Ensure the source clips in the sequence were transcribed in Premiere's Text panel. The tool returns a partial result when some source clips have no transcript.
 
 If the MCP client cannot find the server:

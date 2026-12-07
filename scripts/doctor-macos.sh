@@ -163,7 +163,7 @@ fi
 
 info "Premiere panel check must still be done manually inside Premiere Pro."
 info "Open Window > Extensions > MCP Bridge (CEP), then click Test Connection."
-info "For transcription, load uxp-plugin in Adobe UXP Developer Tool, open Window > UXP Plugins > MCP Transcript Bridge, select $TEMP_DIR, then click Start Bridge."
+info "For transcription, load uxp-plugin in Adobe UXP Developer Tool, then open Window > UXP Plugins > MCP Transcript Bridge. It starts automatically with bridge root $TEMP_DIR."
 
 if [[ "$FAILURES" -gt 0 ]]; then
   echo
