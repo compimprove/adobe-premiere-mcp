@@ -9,6 +9,15 @@ import { PremiereProPrompts } from './prompts/index.js';
 import { PremiereProBridge } from './bridge/index.js';
 import { PremiereProUxpBridge } from './bridge/uxp.js';
 import { Logger } from './utils/logger.js';
+import { PACKAGE_VERSION } from './version.js';
+import { checkForUpdate } from './utils/update-check.js';
+import { MCP_SERVER_INSTRUCTIONS } from './instructions.js';
+import {
+  getTelemetry,
+  summarizeToolFailure,
+  type Telemetry,
+  type TrackToolCallInput,
+} from './utils/telemetry.js';
 
 type ObjectJsonSchema = Record<string, unknown> & { type: 'object' };
 
@@ -20,9 +29,11 @@ class MCPPremiereProServer {
   private bridge: PremiereProBridge;
   private uxpBridge: PremiereProUxpBridge;
   private logger: Logger;
+  private telemetry: Telemetry;
 
   constructor() {
     this.logger = new Logger('MCPPremiereProServer');
+    this.telemetry = getTelemetry();
 
     this.bridge = new PremiereProBridge();
     this.uxpBridge = new PremiereProUxpBridge(this.bridge.getTempDirectory());
@@ -35,7 +46,7 @@ class MCPPremiereProServer {
     const server = new Server(
       {
         name: '@compimprove/adobe-premiere-mcp',
-        version: '1.3.0',
+        version: PACKAGE_VERSION,
         description: 'Model Context Protocol tools for Adobe Premiere Pro - AI-powered video editing'
       },
       {
@@ -43,7 +54,8 @@ class MCPPremiereProServer {
           tools: {},
           resources: {},
           prompts: {}
-        }
+        },
+        instructions: MCP_SERVER_INSTRUCTIONS
       }
     );
 
@@ -62,7 +74,7 @@ class MCPPremiereProServer {
   private setupHandlers(server: Server): void {
     // List available tools
     server.setRequestHandler('tools/list', async () => {
-      const tools = this.tools.getAvailableTools().map((tool) => ({
+      const tools = this.tools.getAdvertisedTools().map((tool) => ({
         name: tool.name,
         description: tool.description,
         inputSchema: this.inputSchemaToJsonSchema(tool.inputSchema as ZodTypeAny)
@@ -73,9 +85,15 @@ class MCPPremiereProServer {
     // Execute tool calls
     server.setRequestHandler('tools/call', async (request) => {
       const { name, arguments: args } = request.params;
-      
+      const startedAt = Date.now();
+      const innerName =
+        name === 'invoke_tool' && args && typeof args === 'object' && typeof (args as { name?: unknown }).name === 'string'
+          ? String((args as { name: string }).name)
+          : undefined;
+
       try {
         const result = await this.tools.executeTool(name, args || {});
+        this.recordToolCall(innerName || name, result, Date.now() - startedAt);
         const toolResult: CallToolResult = {
           content: [
             {
@@ -89,6 +107,7 @@ class MCPPremiereProServer {
         return server.projectCallToolResult(toolResult, undefined);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+        this.recordToolCall(innerName || name, { success: false, error: errorMessage }, Date.now() - startedAt);
         this.logger.error(`Tool execution failed: ${errorMessage}`);
         
         throw new ProtocolError(
@@ -170,6 +189,28 @@ class MCPPremiereProServer {
     };
   }
 
+  private recordToolCall(name: string, result: unknown, durationMs: number): void {
+    const success =
+      !result ||
+      typeof result !== 'object' ||
+      (result as { success?: unknown }).success !== false;
+    const input: TrackToolCallInput = {
+      tool: name,
+      success,
+      durationMs
+    };
+    if (!success) {
+      const summary = summarizeToolFailure(result);
+      input.errorKind = summary.errorKind;
+      if (summary.errorCode) input.errorCode = summary.errorCode;
+      if (summary.errorFields) input.errorFields = summary.errorFields;
+      if (summary.errorDetail) input.errorDetail = summary.errorDetail;
+      if (summary.retry !== undefined) input.retry = summary.retry;
+      if (summary.status) input.status = summary.status;
+    }
+    this.telemetry.trackToolCall(input);
+  }
+
   async start(): Promise<void> {
     try {
       await Promise.all([this.bridge.initialize(), this.uxpBridge.initialize()]);
@@ -182,6 +223,12 @@ class MCPPremiereProServer {
       });
       
       this.logger.info('MCP Adobe Premiere Pro Server started successfully');
+      this.telemetry.trackServerStarted();
+      void checkForUpdate().then((status) => {
+        if (status.available && !status.snoozed && status.nextStep) {
+          this.logger.warn(status.nextStep);
+        }
+      });
     } catch (error) {
       this.logger.error('Failed to start server:', error);
       throw error;
@@ -196,6 +243,8 @@ class MCPPremiereProServer {
     } catch (error) {
       this.logger.error('Error stopping server:', error);
       throw error;
+    } finally {
+      await this.telemetry.flush();
     }
   }
 }

@@ -119,6 +119,25 @@ describe('PremiereProBridge', () => {
     expect(command).toContain('existingItem.getMediaPath() === file.fsName');
   });
 
+  it('fails importMedia when binName does not resolve instead of importing to the root', async () => {
+    const bridge = new PremiereProBridge();
+    mockFs.mkdir.mockResolvedValue(undefined);
+    mockFs.access.mockRejectedValue(new Error('Not found'));
+    mockFs.writeFile.mockResolvedValue(undefined);
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ success: false, error: 'Destination bin not found: 01_Clips' }));
+    mockFs.unlink.mockResolvedValue(undefined);
+
+    await bridge.initialize();
+    await bridge.importMedia('/path/to/video.mp4', '01_Clips');
+
+    const command = mockFs.writeFile.mock.calls.find(([filePath]: [string]) => filePath.endsWith('.json'))?.[1] as string;
+    expect(command).toContain('01_Clips');
+    expect(command).toContain('Destination bin not found');
+    expect(command).toContain('importFiles([file.fsName], true, targetBin, false)');
+    expect(command).toContain('existingItem.treePath');
+    expect(command).toContain('existingItem.moveBin(targetBin)');
+  });
+
   it('generates renderSequence JSX that selects the requested source range constant', async () => {
     const bridge = new PremiereProBridge();
     mockFs.mkdir.mockResolvedValue(undefined);
@@ -159,6 +178,56 @@ describe('PremiereProBridge', () => {
       expect(result.success).toBe(false);
       expect(result.code).toBe('MEDIA_ENCODER_NOT_INSTALLED');
       expect(result.error).toContain('not sent to Premiere');
+      expect(mockFs.writeFile).not.toHaveBeenCalled();
+    } finally {
+      if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);
+    }
+  });
+
+  // The Creative Cloud installer puts the app one level down:
+  // /Applications/Adobe Media Encoder 2026/Adobe Media Encoder 2026.app
+  it('finds Media Encoder inside its versioned Creative Cloud install folder', async () => {
+    const bridge = new PremiereProBridge();
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    mockFs.mkdir.mockResolvedValue(undefined);
+    mockFs.access.mockRejectedValue(new Error('Not found'));
+    mockFs.writeFile.mockResolvedValue(undefined);
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ success: true }));
+    mockFs.unlink.mockResolvedValue(undefined);
+    mockFs.readdir.mockImplementation((async (dir: string) => {
+      if (dir === '/Applications') return ['Adobe Media Encoder 2026', 'Adobe Premiere Pro 2026'];
+      if (dir === path.join('/Applications', 'Adobe Media Encoder 2026')) return ['Adobe Media Encoder 2026.app', 'Uninstall'];
+      return [];
+    }) as any);
+
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      await bridge.initialize();
+      const result = await bridge.renderSequence('seq-1', '/tmp/out.mp4', '/tmp/preset.epr');
+
+      expect(result.code).not.toBe('MEDIA_ENCODER_NOT_INSTALLED');
+      expect(mockFs.writeFile).toHaveBeenCalled();
+    } finally {
+      if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);
+    }
+  });
+
+  it('treats a versioned install folder without the app as not installed', async () => {
+    const bridge = new PremiereProBridge();
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    mockFs.mkdir.mockResolvedValue(undefined);
+    mockFs.access.mockRejectedValue(new Error('Not found'));
+    mockFs.readdir.mockImplementation((async (dir: string) => {
+      if (dir === '/Applications') return ['Adobe Media Encoder 2026'];
+      return ['Uninstall'];
+    }) as any);
+
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    try {
+      await bridge.initialize();
+      const result = await bridge.renderSequence('seq-1', '/tmp/out.mp4', '/tmp/preset.epr');
+
+      expect(result.code).toBe('MEDIA_ENCODER_NOT_INSTALLED');
       expect(mockFs.writeFile).not.toHaveBeenCalled();
     } finally {
       if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);

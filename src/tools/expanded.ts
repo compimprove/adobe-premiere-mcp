@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import type { PremiereProTransport } from '../bridge/types.js';
-import type { MCPTool } from './index.js';
+import { bridgeUnavailableResult, isBridgeUnavailableMessage } from '../bridge/errors.js';
+import type { MCPTool } from './types.js';
 
 export const expandedToolNames = [
   'find_items_by_media_path',
@@ -95,7 +97,6 @@ export const expandedToolNames = [
   'create_sequence_from_preset',
   'attach_custom_property',
   'get_export_file_extension',
-  'remove_effect',
   'set_xmp_metadata',
   'capture_frame',
   'export_omf',
@@ -106,7 +107,6 @@ export const expandedToolNames = [
   'slide_edit',
   'slip_edit',
   'move_clip_to_track',
-  'remove_all_effects',
   'set_clip_speed_qe',
   'set_frame_blend',
   'set_time_interpolation',
@@ -133,7 +133,6 @@ export const expandedToolNames = [
   'copy_effect_values',
   'replace_clip_media',
   'batch_apply_effect',
-  'remove_effect_by_name',
   'set_blend_mode',
   'set_all_tracks_targeted',
   'razor_all_tracks',
@@ -181,14 +180,73 @@ export const expandedToolNames = [
 
 export const unimplementedExpandedToolNames = [] as const;
 
+const EXPANDED_REQUIRED_CLIP_ID = new Set([
+  'ripple_delete',
+  'roll_edit',
+  'slide_edit',
+  'slip_edit',
+  'move_clip_to_track',
+  'set_clip_speed_qe',
+  'set_frame_blend',
+  'set_time_interpolation',
+  'set_color_value',
+  'set_effect_property',
+  'remove_keyframe_range',
+  'set_keyframe_interpolation',
+  'get_value_at_time',
+  'set_blend_mode',
+  'set_clip_start_time',
+  'set_clip_position',
+  'set_clip_scale',
+  'set_clip_rotation',
+  'set_clip_anchor_point',
+  'set_clip_opacity',
+  'set_clip_volume',
+  'set_clip_pan',
+  'set_anti_alias_quality',
+  'set_uniform_scale',
+  'set_scale_width_height',
+  'freeze_frame',
+]);
+
+const EXPANDED_REQUIRED_PROJECT_ITEM_ID = new Set([
+  'replace_clip_media',
+  'delete_bin',
+  'rename_bin',
+  'add_custom_metadata_field',
+  'set_offline',
+  'has_proxy',
+  'detach_proxy',
+  'set_override_frame_rate',
+  'set_override_pixel_aspect_ratio',
+  'set_scale_to_frame_size',
+  'select_item',
+  'set_start_time',
+  'attach_custom_property',
+  'set_xmp_metadata',
+  'encode_project_item',
+  'set_poster_frame',
+  'delete_project_item',
+]);
+
 export function getExpandedTools(existingNames: Set<string>): MCPTool[] {
   return expandedToolNames
     .filter((name) => !existingNames.has(name))
-    .map((name) => ({
-      name,
-      description: `Premiere Pro expanded operation: ${name.replace(/_/g, ' ')}.`,
-      inputSchema: z.record(z.string(), z.any())
-    }));
+    .map((name) => {
+      let inputSchema: z.ZodTypeAny = z.record(z.string(), z.any());
+      if (EXPANDED_REQUIRED_CLIP_ID.has(name)) {
+        inputSchema = z.object({ clipId: z.string().min(1).describe('Timeline clip id') }).passthrough();
+      } else if (EXPANDED_REQUIRED_PROJECT_ITEM_ID.has(name)) {
+        inputSchema = z.object({
+          projectItemId: z.string().min(1).describe('Project item id from list_project_items'),
+        }).passthrough();
+      }
+      return {
+        name,
+        description: `Premiere Pro expanded operation: ${name.replace(/_/g, ' ')}.`,
+        inputSchema,
+      };
+    });
 }
 
 export function isExpandedTool(name: string): boolean {
@@ -203,10 +261,6 @@ export async function executeExpandedTool(
   try {
     if (name === 'create_bars_and_tone') {
       return await createGeneratedBarsAndTone(bridge, args);
-    }
-
-    if (name === 'add_adjustment_layer') {
-      return await createGeneratedAdjustmentLayer(bridge, args);
     }
 
     if (name === 'consolidate_and_transfer') {
@@ -226,13 +280,21 @@ export async function executeExpandedTool(
       return await bridge.executeScript(script, undefined, true);
     }
 
+    if (name === 'capture_frame' && !args.outputPath && !args.path) {
+      args = { ...args, outputPath: join(tmpdir(), `premiere-mcp-frame-${Date.now()}.png`) };
+    }
     const script = buildExpandedToolScript(name, args);
-    return await bridge.executeScript(script);
+    const timeoutMs = name === 'ping' ? 8000 : undefined;
+    return await bridge.executeScript(script, timeoutMs);
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (isBridgeUnavailableMessage(message)) {
+      return bridgeUnavailableResult(name, message);
+    }
     return {
       success: false,
       tool: name,
-      error: error instanceof Error ? error.message : String(error)
+      error: message,
     };
   }
 }
@@ -323,30 +385,6 @@ async function createGeneratedBarsAndTone(bridge: PremiereProTransport, args: Re
       width,
       height,
       toneGenerated: false
-    }
-  };
-}
-
-async function createGeneratedAdjustmentLayer(bridge: PremiereProTransport, args: Record<string, any>): Promise<any> {
-  const width = Number(args.width || 1920);
-  const height = Number(args.height || 1080);
-  const filePath = await writeGeneratedPng(`adjustment-layer-${Date.now()}.png`, width, height, () => [0, 0, 0, 0]);
-  const imported = await bridge.importMedia(filePath);
-  let placement = null;
-  if (args.sequenceId) {
-    placement = await bridge.addToTimeline(String(args.sequenceId), imported.id, Number(args.trackIndex || 1), Number(args.time || args.start || 0), false);
-  }
-  return {
-    success: true,
-    tool: 'add_adjustment_layer',
-    data: {
-      created: true,
-      mediaType: 'generated_transparent_png',
-      item: imported,
-      placement,
-      path: filePath,
-      width,
-      height
     }
   };
 }
@@ -608,12 +646,7 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
       return app.project && app.project.activeSequence ? app.project.activeSequence : null;
     }
     function findSequence(idOrName) {
-      if (!app.project || !app.project.sequences) return null;
-      for (var i = 0; i < app.project.sequences.numSequences; i++) {
-        var seq = app.project.sequences[i];
-        if (seq.sequenceID === idOrName || seq.name === idOrName) return seq;
-      }
-      return null;
+      return __findSequence(idOrName);
     }
     // Returns an error message when the caller named a sequence that does not
     // resolve, and null otherwise. targetSequence() already distinguishes "no id
@@ -670,6 +703,19 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
         var activeCandidate = qe.project.getActiveSequence();
         if (activeCandidate && String(activeCandidate.guid) === String(seq.sequenceID)) return activeCandidate;
       } catch (eActive) {}
+      // Premiere 26: openInTimeline is missing and getSequenceAt throws for every
+      // index. Activating the DOM sequence is what makes QE address it.
+      try {
+        if (typeof app.project.openSequence === "function") app.project.openSequence(seq.sequenceID);
+      } catch (eOpen) {}
+      try { app.project.activeSequence = seq; } catch (eSet) {}
+      try { if (seq.openInTimeline) seq.openInTimeline(); } catch (eTL) {}
+      try { if (typeof $ !== "undefined" && $.sleep) $.sleep(250); } catch (eSleep) {}
+      try { app.enableQE(); } catch (eEnable2) {}
+      try {
+        activeCandidate = qe.project.getActiveSequence();
+        if (activeCandidate && String(activeCandidate.guid) === String(seq.sequenceID)) return activeCandidate;
+      } catch (eActivated) {}
       return null;
     }
     function sequenceRequestError() {
@@ -705,12 +751,7 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
       }
     }
     function findItem(idOrName) {
-      if (!app.project || !app.project.rootItem) return null;
-      var found = null;
-      walkItems(app.project.rootItem, function(item) {
-        if (!found && (item.nodeId === idOrName || item.name === idOrName || item.treePath === idOrName)) found = item;
-      });
-      return found;
+      return __resolveProjectItem(idOrName);
     }
     function allProjectItems() {
       var items = [];
@@ -757,7 +798,7 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
           var track = collection[t];
           for (var c = 0; c < track.clips.numItems; c++) {
             var clip = track.clips[c];
-            if (!nodeId || clip.nodeId === nodeId || clip.name === nodeId) {
+            if (!nodeId || __idsMatch(clip.nodeId, nodeId) || clip.name === nodeId) {
               return { clip: clip, track: track, trackIndex: t, clipIndex: c, trackType: type, sequence: seq };
             }
           }
@@ -765,6 +806,37 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
         return null;
       }
       return scan(seq.videoTracks, "video") || scan(seq.audioTracks, "audio");
+    }
+    function findClipAnywhere(nodeId) {
+      if (!nodeId || !app.project) return null;
+      function scanSeq(seq) {
+        if (!seq) return null;
+        function scan(collection, type) {
+          for (var t = 0; t < collection.numTracks; t++) {
+            var track = collection[t];
+            for (var c = 0; c < track.clips.numItems; c++) {
+              var clip = track.clips[c];
+              if (__idsMatch(clip.nodeId, nodeId) || clip.name === nodeId) {
+                return { clip: clip, track: track, trackIndex: t, clipIndex: c, trackType: type, sequence: seq };
+              }
+            }
+          }
+          return null;
+        }
+        return scan(seq.videoTracks, "video") || scan(seq.audioTracks, "audio");
+      }
+      var foundAnywhere = scanSeq(app.project.activeSequence);
+      if (!app.project.sequences) return foundAnywhere;
+      for (var si = 0; !foundAnywhere && si < app.project.sequences.numSequences; si++) {
+        foundAnywhere = scanSeq(app.project.sequences[si]);
+      }
+      return foundAnywhere;
+    }
+    function coerceProjectItemId(value) {
+      return __coerceProjectItemId(value);
+    }
+    function expandIdList(value) {
+      return __expandIdList(value);
     }
     function clipInfo(clip, trackType, trackIndex, clipIndex) {
       var item = {
@@ -928,10 +1000,13 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
     }
     function findComponent(clip, componentName) {
       if (!clip || !clip.components) return null;
-      var wanted = normalizeName(componentName);
       for (var i = 0; i < clip.components.numItems; i++) {
         var component = clip.components[i];
-        if (normalizeName(component.displayName) === wanted || normalizeName(component.matchName) === wanted) return { component: component, index: i };
+        var matchName = "";
+        try { matchName = String(component.matchName || ""); } catch (eMatch) {}
+        if (__namesMatch(component.displayName, componentName) || __namesMatch(matchName, componentName)) {
+          return { component: component, index: i };
+        }
       }
       return null;
     }
@@ -948,15 +1023,15 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
     }
     function setComponentProperty(component, propertyName, value) {
       if (!component || !component.properties) return { ok: false, error: "Component has no properties" };
-      var wanted = normalizeName(propertyName);
       for (var i = 0; i < component.properties.numItems; i++) {
         var prop = component.properties[i];
-        if (normalizeName(prop.displayName) !== wanted) continue;
+        if (!__namesMatch(prop.displayName, propertyName)) continue;
         var before = null;
         var after = null;
         try { before = prop.getValue(); } catch (eBefore) {}
         try {
-          prop.setValue(value, true);
+          var coerced = __coercePropertyValue(prop, value, null);
+          prop.setValue(coerced, true);
           try { after = prop.getValue(); } catch (eAfter) {}
           return { ok: true, property: String(prop.displayName), before: before, after: after };
         } catch (eSet) {
@@ -967,10 +1042,9 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
     }
     function getComponentProperty(component, propertyName) {
       if (!component || !component.properties) return { ok: false, error: "Component has no properties" };
-      var wanted = normalizeName(propertyName);
       for (var i = 0; i < component.properties.numItems; i++) {
         var prop = component.properties[i];
-        if (normalizeName(prop.displayName) !== wanted) continue;
+        if (!__namesMatch(prop.displayName, propertyName)) continue;
         try {
           return { ok: true, property: String(prop.displayName), value: prop.getValue() };
         } catch (eGet) {
@@ -981,10 +1055,9 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
     }
     function findProperty(component, propertyName) {
       if (!component || !component.properties) return null;
-      var wanted = normalizeName(propertyName);
       for (var i = 0; i < component.properties.numItems; i++) {
         var prop = component.properties[i];
-        if (normalizeName(prop.displayName) === wanted) return prop;
+        if (__namesMatch(prop.displayName, propertyName)) return prop;
       }
       return null;
     }
@@ -1519,6 +1592,10 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
 
         case "set_scale_to_frame_size":
           var scaleItem = findItem(args.projectItemId || args.itemId || args.item_id);
+          if (!scaleItem && (args.clipId || args.node_id || args.nodeId)) {
+            var scaleClip = findClip(args.clipId || args.node_id || args.nodeId);
+            scaleItem = scaleClip && scaleClip.clip ? scaleClip.clip.projectItem : null;
+          }
           if (!scaleItem) return fail("Project item not found");
           var scaleResult = tryCall(scaleItem, ["setScaleToFrameSize"], [Boolean(args.enabled !== false)]);
           if (!scaleResult.called) return fail(scaleResult.error, { available: false });
@@ -1562,22 +1639,88 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
           else if (extensionPreset.indexOf("hdv") !== -1 || extensionPreset.indexOf("m2t") !== -1) extension = "m2t";
           return ok({ extension: extension, method: "presetPathFallback", presetPath: String(args.presetPath || args.preset || "") });
 
-        case "remove_effect":
-        case "remove_effect_by_name":
-          var removeEffectClip = findClip(args.clipId || args.node_id || args.nodeId);
-          if (!removeEffectClip) return fail(pendingSequenceError || "Clip not found");
-          var effectToRemove = findComponent(removeEffectClip.clip, args.effectName || args.name);
-          if (!effectToRemove) return ok({ removed: true, changed: false, effect: args.effectName || args.name, note: "Effect was already absent from clip" });
-          var removeEffectResult = tryCall(effectToRemove.component, ["remove", "delete"], []);
-          if (!removeEffectResult.called) return fail(removeEffectResult.error, { effect: args.effectName || args.name, note: "Premiere's public ExtendScript DOM often exposes effect read/set APIs without an effect removal API." });
-          return ok({ removed: true, effect: args.effectName || args.name, method: removeEffectResult.method });
-
         case "ripple_delete":
           if (!args.clipId && !args.node_id && !args.nodeId) return fail("ripple_delete requires clipId.");
           var rippleClip = findClip(args.clipId || args.node_id || args.nodeId);
           if (!rippleClip) return fail(pendingSequenceError || "Clip not found");
-          rippleClip.clip.remove(true, true);
-          return ok({ removed: true, ripple: true, clipId: args.clipId || args.node_id || args.nodeId });
+          var rippleStart = valueOfTime(rippleClip.clip.start);
+          var rippleEnd = valueOfTime(rippleClip.clip.end);
+          var rippleGap = rippleEnd - rippleStart;
+          if (!(rippleGap > 0)) return fail("Clip has no duration to ripple");
+          var rippleId = String(rippleClip.clip.nodeId);
+          function __rippleLater(track, skipId) {
+            var later = [];
+            if (!track || !track.clips) return later;
+            for (var ri = 0; ri < track.clips.numItems; ri++) {
+              var laterClip = track.clips[ri];
+              if (!laterClip) continue;
+              var laterId = "";
+              try { laterId = String(laterClip.nodeId); } catch (eLaterId) {}
+              if (laterId === skipId) continue;
+              var laterStart = valueOfTime(laterClip.start);
+              if (laterStart + 0.01 < rippleEnd) continue;
+              later.push({ id: laterId, start: laterStart });
+            }
+            return later;
+          }
+          var rippleDownstream = __rippleLater(rippleClip.track, rippleId);
+          var rippleLinked = [];
+          var rippleOtherTracks = rippleClip.trackType === "video" ? rippleClip.sequence.audioTracks : rippleClip.sequence.videoTracks;
+          var rippleOtherCount = rippleOtherTracks ? rippleOtherTracks.numTracks : 0;
+          var rippleItemId = rippleClip.clip.projectItem ? rippleClip.clip.projectItem.nodeId : null;
+          for (var lt = 0; lt < rippleOtherCount; lt++) {
+            var linkedTrack = rippleOtherTracks[lt];
+            if (!linkedTrack || !linkedTrack.clips) continue;
+            for (var lc = 0; lc < linkedTrack.clips.numItems; lc++) {
+              var linkedClip = linkedTrack.clips[lc];
+              if (!linkedClip) continue;
+              var linkedStart = valueOfTime(linkedClip.start);
+              var linkedEnd = valueOfTime(linkedClip.end);
+              var sameItem = rippleItemId && linkedClip.projectItem && __idsMatch(linkedClip.projectItem.nodeId, rippleItemId);
+              if (Math.abs(linkedStart - rippleStart) < 0.05 && Math.abs(linkedEnd - rippleEnd) < 0.05 && sameItem) {
+                rippleLinked.push({ id: String(linkedClip.nodeId), track: linkedTrack, clip: linkedClip });
+              }
+            }
+          }
+          var linkedDownstream = [];
+          for (var ldi = 0; ldi < rippleLinked.length; ldi++) {
+            var linkedLater = __rippleLater(rippleLinked[ldi].track, rippleLinked[ldi].id);
+            for (var ldj = 0; ldj < linkedLater.length; ldj++) linkedDownstream.push(linkedLater[ldj]);
+          }
+          try { rippleClip.clip.remove(false, true); }
+          catch (eRippleRemove) { return fail("Could not remove the clip: " + eRippleRemove.toString()); }
+          for (var lr = 0; lr < rippleLinked.length; lr++) {
+            try { rippleLinked[lr].clip.remove(false, true); } catch (eLinkedRemove) {}
+          }
+          function __shiftLater(entries) {
+            var shifted = 0;
+            for (var si = 0; si < entries.length; si++) {
+              var shiftInfo = findClip(entries[si].id);
+              if (!shiftInfo) continue;
+              try { shiftInfo.clip.move(-rippleGap); shifted++; } catch (eShift) {}
+            }
+            return shifted;
+          }
+          __shiftLater(rippleDownstream);
+          __shiftLater(linkedDownstream);
+          if (findClip(rippleId)) return fail("Clip is still on the timeline", { ripple: false, clipId: rippleId });
+          for (var lv = 0; lv < rippleLinked.length; lv++) {
+            if (findClip(rippleLinked[lv].id)) return fail("Linked audio is still on the timeline", { ripple: false, clipId: rippleLinked[lv].id });
+          }
+          var rippleMissed = [];
+          function __checkShift(entries) {
+            for (var ci = 0; ci < entries.length; ci++) {
+              var afterInfo = findClip(entries[ci].id);
+              if (!afterInfo) { rippleMissed.push(entries[ci].id); continue; }
+              if (Math.abs(valueOfTime(afterInfo.clip.start) - (entries[ci].start - rippleGap)) > 0.08) rippleMissed.push(entries[ci].id);
+            }
+          }
+          __checkShift(rippleDownstream);
+          __checkShift(linkedDownstream);
+          if (rippleMissed.length) {
+            return fail("The clip was removed but later clips did not ripple", { ripple: false, clipId: rippleId, unmovedClipIds: rippleMissed });
+          }
+          return ok({ removed: true, ripple: true, verified: true, clipId: rippleId, gapSeconds: rippleGap, linkedRemoved: rippleLinked.length, downstreamMoved: rippleDownstream.length + linkedDownstream.length });
 
         case "roll_edit":
         case "slide_edit":
@@ -1615,38 +1758,182 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
           if (!args.clipId && !args.node_id && !args.nodeId) return fail("move_clip_to_track requires clipId.");
           var moveTrackClip = findClip(args.clipId || args.node_id || args.nodeId);
           if (!moveTrackClip) return fail(pendingSequenceError || "Clip not found");
-          var moveTrackResult = tryCall(moveTrackClip.clip, ["moveToTrack", "setTrack"], [Number(args.trackIndex || args.newTrackIndex || 0)]);
-          if (moveTrackResult.called) return ok({ moved: true, trackIndex: Number(args.trackIndex || args.newTrackIndex || 0), method: moveTrackResult.method });
           var moveTargetIndex = Number(args.trackIndex || args.newTrackIndex || 0);
+          var allowOverwrite = Boolean(args.overwrite);
           var moveStart = valueOfTime(moveTrackClip.clip.start);
+          var moveEnd = valueOfTime(moveTrackClip.clip.end);
+          var moveDur = moveEnd - moveStart;
+          var moveIn = valueOfTime(moveTrackClip.clip.inPoint);
+          var moveOut = valueOfTime(moveTrackClip.clip.outPoint);
+          var moveDisabled = false;
+          try { moveDisabled = !!moveTrackClip.clip.disabled; } catch (eDis) {}
           var moveItem = moveTrackClip.clip.projectItem;
           if (!moveItem) return fail("Clip has no projectItem for move fallback");
           if (moveTrackClip.trackType === "video" && moveTargetIndex >= moveTrackClip.sequence.videoTracks.numTracks) return fail("Target video track out of range");
           if (moveTrackClip.trackType === "audio" && moveTargetIndex >= moveTrackClip.sequence.audioTracks.numTracks) return fail("Target audio track out of range");
-          var beforeTargetCount = moveTrackClip.trackType === "video" ? moveTrackClip.sequence.videoTracks[moveTargetIndex].clips.numItems : moveTrackClip.sequence.audioTracks[moveTargetIndex].clips.numItems;
-          moveTrackClip.clip.remove(false, true);
-          if (moveTrackClip.trackType === "video") moveTrackClip.sequence.overwriteClip(moveItem, secondsToTicks(moveStart), moveTargetIndex, 0);
-          else moveTrackClip.sequence.overwriteClip(moveItem, secondsToTicks(moveStart), 0, moveTargetIndex);
-          var afterTargetCount = moveTrackClip.trackType === "video" ? moveTrackClip.sequence.videoTracks[moveTargetIndex].clips.numItems : moveTrackClip.sequence.audioTracks[moveTargetIndex].clips.numItems;
-          if (afterTargetCount <= beforeTargetCount) return fail("Move fallback did not create a clip on the target track", { beforeTargetCount: beforeTargetCount, afterTargetCount: afterTargetCount });
-          return ok({ moved: true, trackIndex: moveTargetIndex, method: "remove+overwriteClip", start: moveStart, beforeTargetCount: beforeTargetCount, afterTargetCount: afterTargetCount });
-
-        case "remove_all_effects":
-          if (!args.clipId && !args.node_id && !args.nodeId) return fail("remove_all_effects requires clipId.");
-          var removeAllClip = findClip(args.clipId || args.node_id || args.nodeId);
-          if (!removeAllClip) return fail(pendingSequenceError || "Clip not found");
-          var removedEffects = [];
-          var failedEffects = [];
-          for (var rai = removeAllClip.clip.components.numItems - 1; rai >= 0; rai--) {
-            var componentToRemove = removeAllClip.clip.components[rai];
-            var componentName = String(componentToRemove.displayName);
-            if (normalizeName(componentName) === "motion" || normalizeName(componentName) === "opacity" || normalizeName(componentName) === "volume") continue;
-            var oneRemove = tryCall(componentToRemove, ["remove", "delete"], []);
-            if (oneRemove.called) removedEffects.push({ name: componentName, method: oneRemove.method });
-            else failedEffects.push({ name: componentName, error: oneRemove.error });
+          if (moveTargetIndex === moveTrackClip.trackIndex) {
+            return ok({ moved: true, changed: false, trackIndex: moveTargetIndex, method: "already on requested track", clipId: moveTrackClip.clip.nodeId });
           }
-          if (failedEffects.length) return fail("One or more effects could not be removed", { removed: removedEffects, failed: failedEffects });
-          return ok({ removed: removedEffects });
+          var destTrack = moveTrackClip.trackType === "video" ? moveTrackClip.sequence.videoTracks[moveTargetIndex] : moveTrackClip.sequence.audioTracks[moveTargetIndex];
+          var occupants = [];
+          var moveLastEnd = 0;
+          for (var oi = 0; oi < destTrack.clips.numItems; oi++) {
+            var other = destTrack.clips[oi];
+            if (__idsMatch(other.nodeId, moveTrackClip.clip.nodeId)) continue;
+            var otherStart = valueOfTime(other.start);
+            var otherEnd = valueOfTime(other.end);
+            if (otherEnd > moveLastEnd) moveLastEnd = otherEnd;
+            if (moveStart < otherEnd && otherStart < moveEnd) occupants.push(other);
+          }
+          if (occupants.length && !allowOverwrite) {
+            return fail("Destination track is occupied at that time. Pass overwrite:true to replace the occupant, or pick another track/time.", {
+              occupantId: occupants[0].nodeId,
+              occupantName: occupants[0].name,
+              occupantStart: valueOfTime(occupants[0].start),
+              occupantEnd: valueOfTime(occupants[0].end)
+            });
+          }
+          // Nothing is mutated before this point, so the refusal above costs the
+          // caller nothing. overwrite:true is the caller's sanction to clear the
+          // span, and the slide below will not overwrite on its own, so lift every
+          // overlapping occupant explicitly (ripple = false keeps the track's
+          // timing). Done ahead of the native attempt so both paths see the same
+          // destination.
+          if (occupants.length) {
+            for (var ori = occupants.length - 1; ori >= 0; ori--) occupants[ori].remove(false, true);
+          }
+          var moveSeq = moveTrackClip.sequence;
+          var moveVideoCount = moveSeq.videoTracks ? moveSeq.videoTracks.numTracks : 0;
+          var moveAudioCount = moveSeq.audioTracks ? moveSeq.audioTracks.numTracks : 0;
+          function __trackEnd(track) {
+            var end = 0;
+            if (!track || !track.clips) return 0;
+            for (var tei = 0; tei < track.clips.numItems; tei++) {
+              try {
+                var te = valueOfTime(track.clips[tei].end);
+                if (te > end) end = te;
+              } catch (eTe) {}
+            }
+            return end;
+          }
+          var moveGlobalEnd = moveLastEnd;
+          for (var ve = 0; ve < moveVideoCount; ve++) {
+            var veEnd = __trackEnd(moveSeq.videoTracks[ve]);
+            if (veEnd > moveGlobalEnd) moveGlobalEnd = veEnd;
+          }
+          for (var ae = 0; ae < moveAudioCount; ae++) {
+            var aeEnd = __trackEnd(moveSeq.audioTracks[ae]);
+            if (aeEnd > moveGlobalEnd) moveGlobalEnd = aeEnd;
+          }
+          function __oppositeClipIds() {
+            var ids = [];
+            var count = moveTrackClip.trackType === "video" ? moveAudioCount : moveVideoCount;
+            for (var oi2 = 0; oi2 < count; oi2++) {
+              var otrack = moveTrackClip.trackType === "video" ? moveSeq.audioTracks[oi2] : moveSeq.videoTracks[oi2];
+              if (!otrack || !otrack.clips) continue;
+              for (var oc = 0; oc < otrack.clips.numItems; oc++) {
+                try { ids.push(String(otrack.clips[oc].nodeId)); } catch (eId) {}
+              }
+            }
+            return ids;
+          }
+          var audioCompanionsRemoved = 0;
+          function __removeNewCompanions(beforeIds) {
+            var count = moveTrackClip.trackType === "video" ? moveAudioCount : moveVideoCount;
+            for (var ri = 0; ri < count; ri++) {
+              var rtrack = moveTrackClip.trackType === "video" ? moveSeq.audioTracks[ri] : moveSeq.videoTracks[ri];
+              if (!rtrack || !rtrack.clips) continue;
+              for (var rc = rtrack.clips.numItems - 1; rc >= 0; rc--) {
+                var rclip = rtrack.clips[rc];
+                if (!rclip || !rclip.projectItem || !__idsMatch(rclip.projectItem.nodeId, moveItem.nodeId)) continue;
+                var rid = "";
+                try { rid = String(rclip.nodeId); } catch (eRid) {}
+                var known = false;
+                for (var bi = 0; bi < beforeIds.length; bi++) if (beforeIds[bi] === rid) known = true;
+                if (known) continue;
+                try { rclip.remove(false, true); audioCompanionsRemoved++; } catch (eRem) {}
+              }
+            }
+          }
+          var companionIdsBefore = __oppositeClipIds();
+          var nativeMove = tryCall(moveTrackClip.clip, ["moveToTrack", "setTrack"], [moveTargetIndex]);
+          if (nativeMove.called) {
+            __removeNewCompanions(companionIdsBefore);
+            return ok({ moved: true, trackIndex: moveTargetIndex, method: nativeMove.method, clipId: moveTrackClip.clip.nodeId, audioCompanionsRemoved: audioCompanionsRemoved });
+          }
+          // The fallback reinserts from the projectItem, and overwriteClip lays the
+          // item down at its OWN duration -- not the trimmed length of the timeline
+          // clip -- so writing straight at the destination can reach past
+          // [start, end) and destroy a neighbour the occupancy guard never looked
+          // at. Park past the last clip on EVERY track: overwriteClip also creates
+          // the item's linked audio on whichever audio track Premiere picks, at the
+          // park time and at the item's full length.
+          var moveParkTime = moveGlobalEnd + 1.0;
+          var moveCleanupParked = function (parkedClip) {
+            // Remove the parked copy so no failure path strands a full-length
+            // clip on the target track. Without a reference, sweep the park zone:
+            // it was empty before, so anything past the old last end is ours.
+            __removeNewCompanions(companionIdsBefore);
+            try {
+              if (parkedClip) { parkedClip.remove(false, true); return; }
+            } catch (eClean) {}
+            for (var ci = destTrack.clips.numItems - 1; ci >= 0; ci--) {
+              var leftover = destTrack.clips[ci];
+              try { if (leftover && valueOfTime(leftover.start) > moveLastEnd + 0.5) leftover.remove(false, true); } catch (eSweep) {}
+            }
+          };
+          destTrack.overwriteClip(moveItem, moveParkTime);
+          __removeNewCompanions(companionIdsBefore);
+          var placed = null;
+          for (var pi = 0; pi < destTrack.clips.numItems; pi++) {
+            var candidate = destTrack.clips[pi];
+            // By identity, not nearest start: if overwriteClip silently no-ops, a
+            // nearest-start pick would hand back a bystander and the trim below
+            // would rewrite its in/out.
+            if (candidate && candidate.projectItem && __idsMatch(candidate.projectItem.nodeId, moveItem.nodeId) && Math.abs(valueOfTime(candidate.start) - moveParkTime) < 0.2) { placed = candidate; break; }
+          }
+          if (!placed) {
+            moveCleanupParked(null);
+            return fail("Move fallback did not create a clip on the target track; the source clip was left in place.");
+          }
+          // Restore the source trim while parked. Order the assignments so inPoint
+          // never transiently exceeds outPoint, which the DOM rejects.
+          try {
+            if (moveIn <= valueOfTime(placed.outPoint)) {
+              placed.inPoint = secondsToTime(moveIn);
+              placed.outPoint = secondsToTime(moveOut);
+            } else {
+              placed.outPoint = secondsToTime(moveOut);
+              placed.inPoint = secondsToTime(moveIn);
+            }
+          } catch (eTrim) {}
+          // In/out alone do not shrink the timeline clip (trim_clip and
+          // replace_clip both write end for the same reason). Set the
+          // duration relative to the PARKED start -- moveEnd is an absolute
+          // time on the original timeline and would be wrong here.
+          try { placed.end = secondsToTime(valueOfTime(placed.start) + moveDur); } catch (eEnd) {}
+          try { placed.disabled = moveDisabled; } catch (eEn) {}
+          // Refuse to slide unless in, out AND duration all took: a full-length
+          // item slid into the span is exactly the neighbour overwrite the
+          // occupancy guard cannot see, since it only measured [start, end).
+          var trimRestored = Math.abs(valueOfTime(placed.inPoint) - moveIn) < 0.05 && Math.abs(valueOfTime(placed.outPoint) - moveOut) < 0.05 && Math.abs(valueOfTime(placed.end) - valueOfTime(placed.start) - moveDur) < 0.05;
+          if (!trimRestored) {
+            var placedIn = valueOfTime(placed.inPoint);
+            var placedOut = valueOfTime(placed.outPoint);
+            var placedDur = valueOfTime(placed.end) - valueOfTime(placed.start);
+            moveCleanupParked(placed);
+            return fail("Source trim could not be restored on the target track; the source clip was left in place.", { requestedIn: moveIn, requestedOut: moveOut, requestedDuration: moveDur, actualIn: placedIn, actualOut: placedOut, actualDuration: placedDur });
+          }
+          placed.move(moveStart - valueOfTime(placed.start));
+          if (Math.abs(valueOfTime(placed.start) - moveStart) > 0.05) {
+            var placedStart = valueOfTime(placed.start);
+            moveCleanupParked(placed);
+            return fail("Clip could not be slid into the destination span; the source clip was left in place.", { requestedStart: moveStart, actualStart: placedStart });
+          }
+          // Only now, with the copy verified at the destination, lift the original
+          // (ripple = false), so the source track's other clips keep their timing.
+          moveTrackClip.clip.remove(false, true);
+          return ok({ moved: true, trackIndex: moveTargetIndex, method: "park+trim+slide", start: moveStart, clipId: placed.nodeId, oldClipId: args.clipId || args.node_id || args.nodeId, trimRestored: true, audioCompanionsRemoved: audioCompanionsRemoved });
 
         case "set_clip_speed_qe":
           if (!args.clipId && !args.node_id && !args.nodeId) return fail("set_clip_speed_qe requires clipId.");
@@ -1658,13 +1945,15 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
           if (!speedQeTrack) return fail("QE track not found at index " + speedClip.trackIndex);
           var speedQeClip = __findQeClipByDomClip(speedQeTrack, speedClip.clip);
           if (!speedQeClip || !speedQeClip.setSpeed) return fail("QE clip setSpeed API unavailable");
-          var requestedSpeed = Number(args.speed || args.percent || 100);
+          var rawSpeed = args.speed != null ? args.speed : (args.percent != null ? args.percent : 1);
+          var requestedSpeed = __normalizeSpeedRatio(rawSpeed);
+          if (requestedSpeed == null) return fail("Invalid speed");
           try {
-            speedQeClip.setSpeed(requestedSpeed, Boolean(args.maintainAudio !== false));
+            __setClipSpeed(speedQeClip, speedClip.clip, requestedSpeed, Boolean(args.reverse), Boolean(args.maintainAudio !== false), Boolean(args.ripple));
           } catch (speedSetError) {
             var currentSpeed = Number(speedQeClip.speed);
-            var currentPercent = currentSpeed <= 10 ? currentSpeed * 100 : currentSpeed;
-            if (Math.abs(currentPercent - requestedSpeed) < 0.01) return ok({ speed: requestedSpeed, maintainAudio: Boolean(args.maintainAudio !== false), changed: false, method: "already at requested speed" });
+            var currentRatio = __normalizeSpeedRatio(currentSpeed);
+            if (currentRatio != null && Math.abs(currentRatio - requestedSpeed) < 0.01) return ok({ speed: requestedSpeed, maintainAudio: Boolean(args.maintainAudio !== false), changed: false, method: "already at requested speed" });
             return fail("Speed change via QE DOM not available: " + speedSetError.toString(), { currentSpeed: currentSpeed, requestedSpeed: requestedSpeed });
           }
           return ok({ speed: requestedSpeed, maintainAudio: Boolean(args.maintainAudio !== false), changed: true });
@@ -1695,15 +1984,42 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
 
         case "create_sequence_from_clips":
           if (!app.project || !app.project.createNewSequenceFromClips) return fail("app.project.createNewSequenceFromClips is unavailable");
-          var clipItemIds = args.projectItemIds || args.itemIds || args.ids || [];
-          var clipItems = [];
-          for (var csi = 0; csi < clipItemIds.length; csi++) {
-            var seqClipItem = findItem(clipItemIds[csi]);
-            if (seqClipItem) clipItems.push(seqClipItem);
+          var clipItemIds = [];
+          function mergeIds(value) {
+            var extra = expandIdList(value);
+            for (var mi = 0; mi < extra.length; mi++) {
+              var already = false;
+              for (var mj = 0; mj < clipItemIds.length; mj++) if (clipItemIds[mj] === extra[mi]) already = true;
+              if (!already) clipItemIds.push(extra[mi]);
+            }
           }
-          if (!clipItems.length) return fail("No project items found for sequence creation");
-          var sequenceFromClips = app.project.createNewSequenceFromClips(String(args.name || "Sequence from Clips"), clipItems, app.project.rootItem);
-          if (!sequenceFromClips) return fail("Premiere did not return a created sequence");
+          mergeIds(args.projectItemIds);
+          mergeIds(args.itemIds);
+          mergeIds(args.ids);
+          mergeIds(args.clipIds);
+          mergeIds(args.clips);
+          mergeIds(args.projectItemId);
+          mergeIds(args.itemId);
+          mergeIds(args.clipId);
+          var clipItems = [];
+          var unresolvedIds = [];
+          for (var csi = 0; csi < clipItemIds.length; csi++) {
+            var wantedId = coerceProjectItemId(clipItemIds[csi]);
+            var seqClipItem = wantedId ? findItem(wantedId) : null;
+            if (!seqClipItem && wantedId) {
+              var asTimelineClip = findClip(wantedId) || findClipAnywhere(wantedId);
+              seqClipItem = asTimelineClip && asTimelineClip.clip ? asTimelineClip.clip.projectItem : null;
+            }
+            if (seqClipItem) clipItems.push(seqClipItem);
+            else unresolvedIds.push(wantedId || String(clipItemIds[csi]));
+          }
+          if (!clipItems.length) return fail("No project items found for sequence creation" + (unresolvedIds.length ? ": " + unresolvedIds.join(", ") : "") + ". Pass projectItemIds from list_project_items.");
+          var destBin = findParentItem(clipItems[0]) || app.project.rootItem;
+          var sequenceFromClips = app.project.createNewSequenceFromClips(String(args.name || "Sequence from Clips"), clipItems, destBin);
+          if (!sequenceFromClips && destBin !== app.project.rootItem) {
+            sequenceFromClips = app.project.createNewSequenceFromClips(String(args.name || "Sequence from Clips"), clipItems, app.project.rootItem);
+          }
+          if (!sequenceFromClips) return fail("Premiere did not return a created sequence from " + clipItems.length + " item(s). createNewSequenceFromClips can return null for bins or sequences; pass footage project items.");
           return ok({ created: true, name: sequenceFromClips.name, sequenceId: sequenceFromClips.sequenceID, itemCount: clipItems.length });
 
         case "close_sequence":
@@ -2071,13 +2387,85 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
           return ok({ destination: destBin.name, results: moveResults });
 
         case "add_adjustment_layer":
-          var seqErr = sequenceRequestError();
-          if (seqErr) return fail(seqErr);
+          var adjSeqErr = sequenceRequestError();
+          if (adjSeqErr) return fail(adjSeqErr);
           var adjustmentSeq = targetSequence();
           if (!adjustmentSeq) return fail("No active sequence");
-          var adjustmentResult = tryCall(app.project, ["createAdjustmentLayer"], [Number(args.width || adjustmentSeq.frameSizeHorizontal || 1920), Number(args.height || adjustmentSeq.frameSizeVertical || 1080), Number(args.duration || 5)]);
-          if (!adjustmentResult.called) return fail(adjustmentResult.error, { available: false });
-          return ok({ created: true, method: adjustmentResult.method, result: String(adjustmentResult.result) });
+          var adjTrackIndex = args.trackIndex === undefined || args.trackIndex === null ? 1 : Number(args.trackIndex);
+          var adjTrack = adjustmentSeq.videoTracks[adjTrackIndex];
+          if (!adjTrack) return fail("Video track not found at index " + adjTrackIndex);
+          var adjStart = Number(args.startTime != null ? args.startTime : (args.time != null ? args.time : (args.start != null ? args.start : 0)));
+          var adjEnd = args.endTime != null ? Number(args.endTime) : (args.duration != null ? adjStart + Number(args.duration) : null);
+          if (adjEnd == null) return fail("add_adjustment_layer requires endTime or duration");
+          if (!(adjEnd > adjStart)) return fail("Adjustment layer endTime must be after startTime");
+          function __isRealAdjustment(item) {
+            if (!item) return false;
+            try { if (item.type === ProjectItemType.BIN) return false; } catch (eBin) {}
+            try { if (item.isSequence && item.isSequence()) return false; } catch (eSeq) {}
+            var adjMediaPath = "";
+            try { adjMediaPath = item.getMediaPath ? String(item.getMediaPath() || "") : ""; } catch (ePath) {}
+            return adjMediaPath === "";
+          }
+          var adjItem = null;
+          if (args.projectItemId || args.itemId) {
+            adjItem = findItem(args.projectItemId || args.itemId);
+            if (!adjItem || !__isRealAdjustment(adjItem)) return fail("projectItemId is not an adjustment layer. Adjustment layers have no media path and are not sequences.");
+          } else {
+            var adjWanted = String(args.name || "Adjustment Layer");
+            var adjFallback = null;
+            walkItems(app.project.rootItem, function(item) {
+              if (adjItem || !__isRealAdjustment(item)) return;
+              if (String(item.name) === adjWanted) adjItem = item;
+              else if (!adjFallback) adjFallback = item;
+            });
+            if (!adjItem) adjItem = adjFallback;
+          }
+          if (!adjItem) return fail("No adjustment layer in this project. Create one with File > New > Adjustment Layer, then run add_adjustment_layer again. A transparent PNG is not an adjustment layer.");
+          var savedInSec = null;
+          var savedOutSec = null;
+          var hadSavedRange = false;
+          try {
+            savedInSec = valueOfTime(adjItem.getInPoint());
+            savedOutSec = valueOfTime(adjItem.getOutPoint());
+            hadSavedRange = true;
+          } catch (eSaved) {}
+          var adjDuration = adjEnd - adjStart;
+          try {
+            adjItem.setOutPoint(86400, 4);
+            adjItem.setInPoint(0, 4);
+            adjItem.setOutPoint(adjDuration, 4);
+          } catch (eIo) {
+            return fail("Could not set the adjustment layer source range: " + eIo.toString());
+          }
+          try { adjTrack.overwriteClip(adjItem, adjStart); }
+          catch (ePlace) {
+            try {
+              if (hadSavedRange) {
+                adjItem.setInPoint(savedInSec, 4);
+                adjItem.setOutPoint(savedOutSec, 4);
+              }
+            } catch (eRestore) {}
+            return fail("Could not place the adjustment layer: " + ePlace.toString());
+          }
+          try {
+            if (hadSavedRange) {
+              adjItem.setInPoint(savedInSec, 4);
+              adjItem.setOutPoint(savedOutSec, 4);
+            }
+          } catch (eRestore2) {}
+          var placedAdj = null;
+          for (var ai = 0; ai < adjTrack.clips.numItems; ai++) {
+            var adjClip = adjTrack.clips[ai];
+            if (!adjClip || !adjClip.projectItem || !__idsMatch(adjClip.projectItem.nodeId, adjItem.nodeId)) continue;
+            if (Math.abs(valueOfTime(adjClip.start) - adjStart) < 0.05) { placedAdj = adjClip; break; }
+          }
+          if (!placedAdj) return fail("Adjustment layer did not appear on the timeline at the requested time", { projectItemId: adjItem.nodeId, startTime: adjStart, endTime: adjEnd });
+          var placedStart = valueOfTime(placedAdj.start);
+          var placedEnd = valueOfTime(placedAdj.end);
+          if (Math.abs(placedEnd - placedStart - adjDuration) > 0.08) {
+            return fail("Adjustment layer duration did not match the request", { start: placedStart, end: placedEnd, requestedStart: adjStart, requestedEnd: adjEnd });
+          }
+          return ok({ created: false, reusedExisting: true, mediaType: "adjustment_layer", projectItemId: adjItem.nodeId, name: String(adjItem.name), clipId: placedAdj.nodeId, trackIndex: adjTrackIndex, startTime: placedStart, endTime: placedEnd });
 
         case "freeze_frame":
           if (!args.clipId && !args.node_id && !args.nodeId) return fail("freeze_frame requires clipId.");
@@ -2127,7 +2515,23 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
             if (!parText) return fail("pixelAspectRatio must be a positive number or an 'N:M' ratio string.");
             seqSettings.videoPixelAspectRatio = parText;
           }
-          if (toolName === "set_sequence_field_type") seqSettings.videoFieldType = String(args.fieldType || args.value || "No Fields");
+          if (toolName === "set_sequence_field_type") {
+            var fieldRaw = args.fieldType !== undefined ? args.fieldType : args.value;
+            var fieldNum = 0;
+            if (typeof fieldRaw === "number" && isFinite(fieldRaw)) {
+              fieldNum = fieldRaw < 0 ? Math.ceil(fieldRaw) : Math.floor(fieldRaw);
+            } else if (fieldRaw !== undefined && fieldRaw !== null && String(fieldRaw).trim() !== "") {
+              var fieldText = String(fieldRaw).toLowerCase().trim();
+              if (fieldText === "1" || fieldText.indexOf("upper") !== -1) fieldNum = 1;
+              else if (fieldText === "2" || fieldText.indexOf("lower") !== -1) fieldNum = 2;
+              else if (fieldText === "0" || fieldText.indexOf("no field") !== -1 || fieldText.indexOf("progressive") !== -1 || fieldText === "none") fieldNum = 0;
+              else {
+                var parsedField = Number(fieldText);
+                fieldNum = isFinite(parsedField) ? (parsedField < 0 ? Math.ceil(parsedField) : Math.floor(parsedField)) : 0;
+              }
+            }
+            seqSettings.videoFieldType = fieldNum;
+          }
           if (toolName === "set_sequence_display_format") seqSettings.videoDisplayFormat = args.displayFormat || args.value || seqSettings.videoDisplayFormat;
           settingsSeq.setSettings(seqSettings);
           return ok({ sequenceId: settingsSeq.sequenceID, settings: seqSettings });
@@ -2231,7 +2635,7 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
             try { frameSeq.openInTimeline(); } catch (frameOpenError) {}
           }
           app.enableQE();
-          var qeFrameSeq = qeSequenceFor(frameSeq);
+          var qeFrameSeq = __qeSequenceForRetry(frameSeq);
           if (!qeFrameSeq) return fail("Could not address sequence '" + frameSeq.name + "' through the QE API.");
           var frameFormat = String(args.format || "png").toLowerCase();
           var frameMethod = frameFormat === "jpg" || frameFormat === "jpeg" ? "exportFrameJPEG" : (frameFormat === "tiff" || frameFormat === "tif" ? "exportFrameTiff" : "exportFramePNG");
@@ -2244,6 +2648,9 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
             frameTime.seconds = frameSeconds;
             frameTicks = frameTime.ticks;
           } catch (frameTimeError) {}
+          var frameFps = 30;
+          try { frameFps = frameSeq.timebase ? (254016000000 / parseInt(frameSeq.timebase, 10)) : 30; } catch (eFps) {}
+          var frameTimecode = __secondsToTimecode(frameSeconds, frameFps);
           var frameExportError = null;
           function tryFrameExport(arg1, arg2) {
             try {
@@ -2255,6 +2662,8 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
             }
           }
           var frameExported =
+            tryFrameExport(frameTimecode, framePath) ||
+            tryFrameExport(framePath, frameTimecode) ||
             tryFrameExport(frameSeconds, framePath) ||
             tryFrameExport(framePath, frameSeconds) ||
             tryFrameExport(frameTimeString, framePath) ||
@@ -2503,7 +2912,6 @@ function buildExpandedToolScript(name: string, args: Record<string, any>): strin
           if (app.sourceMonitor && app.sourceMonitor.openProjectItem) app.sourceMonitor.openProjectItem(matchClip.clip.projectItem);
           return ok({ matched: true, clipId: matchClip.clip.nodeId, item: matchClip.clip.projectItem.name, time: matchTime, method: "sourceMonitor.openProjectItem" });
 
-        case "capture_frame":
         case "get_project_scratch_disks":
         case "get_project_panel_metadata":
         case "get_xmp_metadata":

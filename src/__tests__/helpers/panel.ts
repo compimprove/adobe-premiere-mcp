@@ -30,42 +30,56 @@ export interface LoadedPanel {
   bridge: Record<string, any>;
   /** Whatever the panel last handed to evalScript. */
   handedToEvalScript: () => string;
+  /** The fs stub the panel closed over at load. */
+  fs: { writeFileSync: jest.Mock; existsSync: jest.Mock };
 }
 
 /** Minimal stand-ins for what the panel pulls in at load time. */
-function nodeStub(name: string): unknown {
-  if (name === 'fs') {
-    return {
-      existsSync: () => false, mkdirSync: () => {}, readdirSync: () => [],
-      readFileSync: () => '', writeFileSync: () => {}, unlinkSync: () => {},
-      renameSync: () => {}, statSync: () => ({ isDirectory: () => false }),
-    };
-  }
+function nodeStub(name: string, fsStub: Record<string, unknown>): unknown {
+  if (name === 'fs') return fsStub;
   if (name === 'path') {
     return {
       join: (...parts: string[]) => parts.join('/'),
-      basename: (value: string) => value,
-      dirname: (value: string) => value,
+      basename: (value: string) => value.replace(/^.*[/\\]/, ''),
+      dirname: (value: string) => {
+        const normalized = String(value).replace(/\\/g, '/');
+        const index = normalized.lastIndexOf('/');
+        return index <= 0 ? normalized : normalized.slice(0, index);
+      },
+      delimiter: ':',
     };
   }
-  if (name === 'os') return { tmpdir: () => '/tmp', homedir: () => '/tmp' };
+  if (name === 'os') {
+    return {
+      tmpdir: () => '/tmp',
+      homedir: () => '/tmp',
+      platform: () => 'darwin',
+      arch: () => 'arm64',
+    };
+  }
   return {};
 }
 
 export function loadPanel(): LoadedPanel {
   const source = realFs.readFileSync(PANEL_PATH, 'utf8');
   let handed = '';
+  const fsStub = {
+    existsSync: jest.fn(() => false), mkdirSync: () => {}, readdirSync: () => [],
+    readFileSync: () => '', writeFileSync: jest.fn(), unlinkSync: () => {},
+    renameSync: () => {}, statSync: () => ({ isDirectory: () => false }),
+  };
 
   const sandbox: Record<string, unknown> = {
     window: {} as Record<string, unknown>,
     document: { addEventListener() {}, getElementById: () => null, readyState: 'complete' },
     navigator: { userAgent: 'test' },
-    setTimeout: () => 0,
-    clearTimeout: () => {},
+    setTimeout: (fn: (...args: unknown[]) => void, ms?: number) => setTimeout(fn, ms) as unknown as number,
+    clearTimeout: (id: number) => clearTimeout(id),
     setInterval: () => 0,
     clearInterval: () => {},
     console: { log() {}, warn() {}, error() {} },
-    require: nodeStub,
+    require: (name: string) => nodeStub(name, fsStub),
+    __dirname: '/fake-cep',
     CSInterface: function () {
       return {
         getHostEnvironment: () => ({ appName: 'PPRO', appVersion: '26.0.0' }),
@@ -86,5 +100,5 @@ export function loadPanel(): LoadedPanel {
   bridge.normalizeHostEnvironment = (value: unknown) => value;
   bridge.log = () => {};
 
-  return { bridge, handedToEvalScript: () => handed };
+  return { bridge, handedToEvalScript: () => handed, fs: fsStub as LoadedPanel['fs'] };
 }

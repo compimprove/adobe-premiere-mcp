@@ -6,15 +6,21 @@ import { EventEmitter } from 'events';
 import { z } from 'zod';
 import { spawn } from 'child_process';
 import { promises as fs } from 'node:fs';
+import * as os from 'node:os';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PremiereProTools, evaluateTextInjectionResult } from '../../tools/index.js';
+import * as discovery from '../../tools/domains/discovery.js';
 import { PremiereProBridge } from '../../bridge/index.js';
 import { executeExpandedTool, expandedToolNames, unimplementedExpandedToolNames } from '../../tools/expanded.js';
 import type { PremiereProUxpTransport } from '../../bridge/uxp.js';
 
 jest.mock('../../bridge/index.js');
 jest.mock('child_process');
+jest.mock('node:os', () => {
+  const actual = jest.requireActual('node:os');
+  return { ...actual, homedir: jest.fn(actual.homedir) };
+});
 
 const mockSpawn = spawn as jest.MockedFunction<typeof spawn>;
 
@@ -83,6 +89,9 @@ describe('PremiereProTools', () => {
       expect(toolNames).toContain('add_tracks');
       expect(toolNames).toContain('get_encoder_presets');
       expect(toolNames).toContain('read_sequence_transcription');
+      expect(toolNames).toContain('search_tools');
+      expect(toolNames).toContain('get_tool_schema');
+      expect(toolNames).toContain('invoke_tool');
       expect(toolNames).not.toContain('import_ae_comps');
       expect(availableTools).toHaveLength(284);
       expect(unimplementedExpandedToolNames).toEqual([]);
@@ -163,6 +172,9 @@ describe('PremiereProTools', () => {
 
         expect(result.success).toBe(false);
         expect(result.error).toContain('Invalid arguments');
+        expect(result.errorCode).toMatch(/^zod\./);
+        expect(result.errorFields).toMatch(/color/);
+        expect(result.status).toBe('validation');
         expect(mockBridge.executeScript).not.toHaveBeenCalled();
       });
 
@@ -359,8 +371,29 @@ describe('PremiereProTools', () => {
 
         expect(mockBridge.executeScript.mock.calls[0][0]).toContain('survives');
       });
-    });
 
+      it('accepts snake_case keys and numeric strings that agents actually send', async () => {
+        mockBridge.executeScript.mockResolvedValue({ success: true, tracks: [] });
+
+        const result = await tools.executeTool('list_sequence_tracks', { sequence_id: 'seq-1' });
+
+        expect(result.success).not.toBe(false);
+        expect(mockBridge.executeScript).toHaveBeenCalled();
+        expect(mockBridge.executeScript.mock.calls[0][0]).toContain('seq-1');
+      });
+
+      it('coerces a string time so razor_timeline_at_time reaches Premiere', async () => {
+        mockBridge.executeScript.mockResolvedValue({ success: true });
+
+        const result = await tools.executeTool('razor_timeline_at_time', {
+          sequenceId: 'seq-1',
+          time: '12.5',
+        });
+
+        expect(result.success).toBe(true);
+        expect(mockBridge.executeScript).toHaveBeenCalled();
+      });
+    });
     describe('expanded tools reject an unresolvable sequence id', () => {
       // These declare inputSchema: z.record(z.any()), so schema-layer rejection
       // is unavailable — the guard has to live in the generated script.
@@ -435,7 +468,7 @@ describe('PremiereProTools', () => {
           sequenceId: 'seq-guid', time: 15, outputPath: '/tmp/f.png',
         });
 
-        expect(script).toContain('var qeSequence = __qeSequenceFor(sequence);');
+        expect(script).toContain('var qeSequence = __qeSequenceForRetry(sequence);');
         // Match the assignment, not the bare call: the surrounding comment
         // names getActiveSequence() to explain what it replaced.
         expect(script).not.toContain('var qeSequence = qe.project.getActiveSequence()');
@@ -451,6 +484,7 @@ describe('PremiereProTools', () => {
         expect(script).toContain('var exportStem = requestedPath;');
         expect(script).toContain('tryExport(timeNumber, exportStem)');
         expect(script).not.toContain('tryExport(timeNumber, "/tmp/shot.png")');
+        expect(script).toContain('afterTimecodeError');
       });
 
       it('reports the path it actually wrote rather than the one requested', async () => {
@@ -556,12 +590,29 @@ describe('PremiereProTools', () => {
     });
 
     it('reports local capabilities without probing the Premiere bridge by default', async () => {
-      const result = await tools.executeTool('get_capabilities', {});
+      const previous = process.env.PREMIERE_MCP_TOOLSET;
+      delete process.env.PREMIERE_MCP_TOOLSET;
+      try {
+        const result = await tools.executeTool('get_capabilities', {});
 
-      expect(result.success).toBe(true);
-      expect(result.catalog).toEqual({ tools: 284, resources: 13, prompts: 10 });
-      expect(result.liveConnection.checked).toBe(false);
-      expect(mockBridge.executeScript).not.toHaveBeenCalled();
+        expect(result.success).toBe(true);
+        expect(result.catalog).toEqual({
+          tools: 284,
+          advertised: 5,
+          toolset: 'search',
+          search: 'search_tools',
+          invoke: 'invoke_tool',
+          resources: 13,
+          prompts: 10,
+        });
+        expect(result.liveConnection.checked).toBe(false);
+        expect(result.update.current).toBeTruthy();
+        expect(result.update.available).toBe(false);
+        expect(mockBridge.executeScript).not.toHaveBeenCalled();
+      } finally {
+        if (previous === undefined) delete process.env.PREMIERE_MCP_TOOLSET;
+        else process.env.PREMIERE_MCP_TOOLSET = previous;
+      }
     });
 
     it('can include an explicit read-only live connection check in capabilities', async () => {
@@ -598,6 +649,20 @@ describe('PremiereProTools', () => {
       expect(result.error).toContain('Tool execution failed');
     });
 
+    it('tells the caller not to sit and retry when the bridge is down', async () => {
+      mockBridge.executeScript.mockRejectedValue(
+        new Error('MCP Bridge is not running. Open Premiere Pro, choose Window > Extensions > MCP Bridge, then click Start Bridge.'),
+      );
+
+      const result = await tools.executeTool('list_project_items', {});
+
+      expect(result.success).toBe(false);
+      expect(result.retry).toBe(false);
+      expect(result.userActionRequired).toBe(true);
+      expect(result.agentAction).toBe('verify_premiere_connection');
+      expect(result.nextStep).toMatch(/verify_premiere_connection/);
+    });
+
     it('executes expanded tools through our bridge dispatcher', async () => {
       mockBridge.executeScript.mockResolvedValue({
         success: true,
@@ -608,6 +673,7 @@ describe('PremiereProTools', () => {
       const result = await tools.executeTool('ping', {});
 
       expect(mockBridge.executeScript).toHaveBeenCalled();
+      expect(mockBridge.executeScript.mock.calls[0][1]).toBe(8000);
       expect(result.success).toBe(true);
       expect(result.data.connected).toBe(true);
     });
@@ -624,9 +690,11 @@ describe('PremiereProTools', () => {
       const result = await tools.executeTool('verify_premiere_connection', {});
 
       expect(result.success).toBe(true);
+      expect(mockBridge.executeScript.mock.calls[0][1]).toBe(8000);
       const script = mockBridge.executeScript.mock.calls[0][0] as string;
       expect(script).toContain("status: 'connected'");
-      expect(script).toContain('readOnly: true');
+      expect(script).toContain('projectFile.readonly');
+      expect(script).not.toContain('readOnly: true');
       expect(script).not.toContain('save()');
       expect(script).not.toContain('create');
     });
@@ -648,7 +716,7 @@ describe('PremiereProTools', () => {
       expect(mockBridge.executeScript).toHaveBeenCalled();
     });
 
-    it('keeps the expanded dispatcher fail-closed for missing handlers and placeholder reads', async () => {
+    it('keeps the expanded dispatcher fail-closed for missing handlers and defaults capture_frame output', async () => {
       mockBridge.executeScript.mockResolvedValue({ success: false, error: 'not executed in unit test' });
 
       await executeExpandedTool(mockBridge, 'ripple_delete', { clipId: 'clip-123' });
@@ -657,9 +725,21 @@ describe('PremiereProTools', () => {
       expect(missingHandlerScript).not.toContain('accepted: true');
 
       await executeExpandedTool(mockBridge, 'capture_frame', {});
-      const placeholderReadScript = mockBridge.executeScript.mock.calls[1][0];
-      expect(placeholderReadScript).toContain('not implemented with a verifiable Premiere DOM readback yet');
-      expect(placeholderReadScript).not.toContain('Read operation completed');
+      const captureScript = mockBridge.executeScript.mock.calls[1][0] as string;
+      expect(captureScript).toContain('__qeSequenceForRetry');
+      expect(captureScript).toContain('premiere-mcp-frame-');
+    });
+
+    it('creates a sequence from a single projectItemId or a timeline clip id', async () => {
+      mockBridge.executeScript.mockResolvedValue({ success: true });
+
+      await executeExpandedTool(mockBridge, 'create_sequence_from_clips', { projectItemId: 'item-1', name: 'Cut' });
+      const script = mockBridge.executeScript.mock.calls[0][0] as string;
+      expect(script).toContain('mergeIds(args.projectItemId)');
+      expect(script).toContain('__expandIdList');
+      expect(script).toContain('asTimelineClip.clip.projectItem');
+      expect(script).toContain('findClipAnywhere(wantedId)');
+      expect(script).toContain('findParentItem(clipItems[0])');
     });
 
     it('routes transcription reads to the UXP bridge without using CEP', async () => {
@@ -802,7 +882,7 @@ describe('PremiereProTools', () => {
         filePath: '/path/to/video.mp4'
       });
 
-      expect(mockBridge.importMedia).toHaveBeenCalledWith('/path/to/video.mp4');
+      expect(mockBridge.importMedia).toHaveBeenCalledWith('/path/to/video.mp4', undefined);
       expect(result.success).toBe(true);
       expect(result.id).toBe('item-123');
     });
@@ -887,7 +967,10 @@ describe('PremiereProTools', () => {
       });
 
       expect(result.success).toBe(false);
-      expect(result.error).toContain('ffmpeg was not found on PATH');
+      expect(result.errorCode).toBe('ffmpeg.not_found');
+      expect(result.retry).toBe(false);
+      expect(result.nextStep).toMatch(/brew install ffmpeg|winget install --id Gyan\.FFmpeg|package manager/);
+      expect(result.installCommand).toMatch(/ffmpeg/i);
       // Only the version-check spawn should have happened -- never attempted the real analysis.
       expect(mockSpawn).toHaveBeenCalledTimes(1);
     });
@@ -969,6 +1052,41 @@ describe('PremiereProTools', () => {
   });
 
   describe('script-backed tools', () => {
+    it('does not send add_text_overlay to Premiere when no mogrt was given', async () => {
+      const result = await tools.executeTool('add_text_overlay', {
+        text: 'Hello',
+        sequenceId: 'seq-1',
+        trackIndex: 0,
+        startTime: 0,
+        duration: 3,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.retry).toBe(false);
+      expect(result.error).toMatch(/mogrt/i);
+      expect(result.nextStep).toMatch(/mogrtPath|\.mogrt/i);
+      expect(mockBridge.executeScript).not.toHaveBeenCalled();
+    });
+
+    it('probes MOGRT text fields by name and by JSON, including a scanned brace header', async () => {
+      mockBridge.executeScript.mockResolvedValue({ success: true, textRequestedCount: 0 });
+
+      await tools.executeTool('add_text_overlay', {
+        sequenceId: 'seq-123',
+        trackIndex: 1,
+        startTime: 1,
+        duration: 7,
+        mogrtPath: '/templates/Basic Title.mogrt',
+        text: 'HELLO',
+      });
+
+      const script = mockBridge.executeScript.mock.calls[0][0] as string;
+      expect(script).toContain('function looksLikeTextProperty');
+      expect(script).toContain('scan_brace+json');
+      expect(script).toContain('mTextString');
+      expect(script).not.toContain('mpVal.length > 50');
+    });
+
     it('fails add_text_overlay when every requested text write fails', async () => {
       mockBridge.executeScript.mockResolvedValue({
         success: true,
@@ -1283,7 +1401,8 @@ describe('PremiereProTools', () => {
       expect(script).toContain('Premiere accepted setValue but the resulting value could not be read back');
       expect(script).toContain('if (!valuesEquivalent(actual[vai], requested[vai]))');
       expect(script).toContain('warnings: paramWarnings');
-      expect(script).toContain('if (!paramResults[pr].ok)');
+      expect(script).toContain('if (__namesMatch(newComp.properties[k].displayName, pName))');
+      expect(script).toContain('__coercePropertyValue');
     });
 
     it('returns an explicit unsupported result for caption track deletion', async () => {
@@ -1321,7 +1440,7 @@ describe('PremiereProTools', () => {
       expect(result.effectName).toBe('Crop');
       expect(mockBridge.executeScript).toHaveBeenCalledTimes(1);
       const script = mockBridge.executeScript.mock.calls[0][0];
-      expect(script).toContain('getVideoEffectByName("Crop")');
+      expect(script).toContain('__findQeNamed("videoEffect", "Crop")');
       expect(script).toContain('findQeClipByTime');
       expect(script).toContain('"Left":12');
       expect(script).toContain('"Bottom":25');
@@ -1358,8 +1477,9 @@ describe('PremiereProTools', () => {
 
       expect(result.success).toBe(true);
       const script = mockBridge.executeScript.mock.calls[0][0];
-      expect(script).not.toContain('clip.outPoint = timeFromSeconds(targetOutPoint)');
       expect(script).toContain('clip.end = timeFromSeconds(secondsOf(clip.start) + targetDuration)');
+      expect(script).toContain('if (closeEnough(durationAfterEnd.duration, targetDuration))');
+      expect(script).toContain('clip.outPoint = timeFromSeconds(targetOutPoint)');
       expect(script).not.toContain('new Time(clip.inPoint.seconds + 2.5)');
       expect(script).toContain('timeline duration did not change to requested value');
       expect(script).toContain('TRIM_UNSUPPORTED_FOR_CLIP');
@@ -1570,10 +1690,12 @@ describe('PremiereProTools', () => {
       const script = mockBridge.executeScript.mock.calls[0][0];
       expect(script).toContain('var info2 = __findClip("clip-2")');
       expect(script).toContain('qeClip.addTransition(transition, info2 ? false : true, String(frames), "0"');
+      expect(script).toContain(', 0.5, true, true)');
       expect(script).not.toContain('frames + ":00"');
       expect(script).toContain('__transitionWasVerified(before, after)');
       expect(script).toContain('__transitionWasVerifiedByXml(beforeXml, afterXml)');
-      expect(script).toContain('Transition call completed but Premiere Pro did not expose a verified transition change');
+      expect(script).toContain('accepted_unverified');
+      expect(script).not.toContain('Transition call completed but Premiere Pro did not expose a verified transition change');
     });
 
     it('distinguishes verified, accepted-unverified, and failed add_transition_to_clip results', async () => {
@@ -1610,11 +1732,124 @@ describe('PremiereProTools', () => {
       expect(script).toContain('status: "failed"');
       expect(script).not.toContain('applied: true');
       expect(script).not.toContain('Transition call completed but Premiere Pro did not expose a verified transition change');
-      expect(script).toContain('new Date().getTime()');
-      expect(script).not.toContain('Date.now()');
+      expect(script).toContain('Skipped: FCP XML export opens Translation Results dialogs');
+      expect(script).not.toContain('seq.exportAsFinalCutProXML(file.fsName)');
 
       const tool = tools.getAvailableTools().find((candidate) => candidate.name === 'add_transition_to_clip');
       expect(tool?.description).toContain('do not retry automatically');
+    });
+
+    describe('add_transition_to_clip argument normalisation', () => {
+      // Telemetry on this tool was almost entirely schema validation (~12ms),
+      // not Premiere. Agents send a string duration and a capitalised or
+      // synonymous position; the enum and number schemas rejected those
+      // before the bridge was touched, and the same caller then retried.
+      const BASE = {
+        clipId: 'clip-1',
+        transitionName: 'Cross Dissolve',
+      };
+
+      it('reaches Premiere when duration is a numeric string', async () => {
+        mockBridge.executeScript.mockResolvedValue({ success: true, status: 'applied_verified', verified: true });
+
+        const result = await tools.executeTool('add_transition_to_clip', {
+          ...BASE,
+          position: 'start',
+          duration: '0.5',
+        });
+
+        expect(result.success).toBe(true);
+        expect(mockBridge.executeScript).toHaveBeenCalled();
+        expect(mockBridge.executeScript.mock.calls[0][0]).toContain('Math.round(0.5 * fps)');
+      });
+
+      it.each([
+        ['End', true],
+        ['START', false],
+        [' in ', false],
+        ['out', true],
+        ['head', false],
+        ['tail', true],
+      ])('maps position %j to atEnd=%s', async (position, atEnd) => {
+        mockBridge.executeScript.mockResolvedValue({ success: true, status: 'applied_verified', verified: true });
+
+        const result = await tools.executeTool('add_transition_to_clip', {
+          ...BASE,
+          position,
+          duration: 0.5,
+        });
+
+        expect(result.success).toBe(true);
+        expect(mockBridge.executeScript.mock.calls[0][0]).toContain(
+          `qeClip.addTransition(transition, ${atEnd}, String(frames)`,
+        );
+      });
+
+      it('still rejects a position that is not start or end', async () => {
+        const result = await tools.executeTool('add_transition_to_clip', {
+          ...BASE,
+          position: 'middle',
+          duration: 0.5,
+        });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('Invalid arguments');
+        expect(mockBridge.executeScript).not.toHaveBeenCalled();
+      });
+    });
+
+    it('passes speed_change multipliers to QE as ratios with the 5-arg signature', async () => {
+      mockBridge.executeScript.mockResolvedValue({ success: true });
+
+      await tools.executeTool('speed_change', { clipId: 'clip-1', speed: 0.5, maintainAudio: true });
+      expect(mockBridge.executeScript.mock.calls[0][0]).toContain(
+        '__setClipSpeed(qeClip, info.clip, ratio, false, true, false)',
+      );
+      expect(mockBridge.executeScript.mock.calls[0][0]).toContain('__normalizeSpeedRatio(0.5)');
+      expect(mockBridge.executeScript.mock.calls[0][0]).not.toContain('setSpeed(50, true)');
+
+      jest.clearAllMocks();
+      mockBridge.executeScript.mockResolvedValue({ success: true });
+      await tools.executeTool('speed_change', { clipId: 'clip-1', speed: 2 });
+      expect(mockBridge.executeScript.mock.calls[0][0]).toContain('__normalizeSpeedRatio(2)');
+
+      jest.clearAllMocks();
+      mockBridge.executeScript.mockResolvedValue({ success: true });
+      await tools.executeTool('speed_change', { clipId: 'clip-1', speed: 150 });
+      expect(mockBridge.executeScript.mock.calls[0][0]).toContain('__normalizeSpeedRatio(150)');
+    });
+
+    it('matches add_keyframe component and parameter names through locale aliases', async () => {
+      mockBridge.executeScript.mockResolvedValue({ success: true });
+
+      await tools.executeTool('add_keyframe', {
+        clipId: 'clip-1',
+        componentName: 'motion',
+        paramName: 'scale',
+        time: 1,
+        value: 120,
+      });
+
+      const script = mockBridge.executeScript.mock.calls[0][0] as string;
+      expect(script).toContain('__resolveClipProperty');
+      expect(script).toContain('"motion"');
+      expect(script).toContain('"scale"');
+    });
+
+    it('accepts a Position array as add_keyframe value', async () => {
+      mockBridge.executeScript.mockResolvedValue({ success: true });
+
+      const result = await tools.executeTool('add_keyframe', {
+        clipId: 'clip-1',
+        componentName: 'Motion',
+        paramName: 'Position',
+        time: 1,
+        value: [0.4, 0.6],
+      });
+
+      expect(result.success).not.toBe(false);
+      const script = mockBridge.executeScript.mock.calls[0][0] as string;
+      expect(script).toContain('[0.4,0.6]');
     });
 
     it('fails batch_add_transitions when no transition is verifiably added', async () => {
@@ -2056,6 +2291,28 @@ describe('PremiereProTools', () => {
       });
     });
 
+    // Presets saved from AME land under ~/Documents/Adobe/Adobe Media Encoder/<version>/Presets.
+    it('discovers user presets from the Documents AME folder by default', async () => {
+      const home = await fs.mkdtemp(join(tmpdir(), 'premiere-home-test-'));
+      const presetDir = join(home, 'Documents', 'Adobe', 'Adobe Media Encoder', '26.0', 'Presets');
+      await fs.mkdir(presetDir, { recursive: true });
+      const presetPath = join(presetDir, 'CR - SAS mp4.epr');
+      await fs.writeFile(presetPath, '<Preset><PresetName>CR - SAS mp4</PresetName></Preset>', 'utf8');
+
+      const homedir = jest.mocked(os.homedir);
+      homedir.mockReturnValue(home);
+      try {
+        const result = await tools.executeTool('get_encoder_presets', {});
+
+        expect(result.searchedDirectories).toContain(presetDir);
+        expect(result.presets).toEqual([
+          expect.objectContaining({ name: 'CR - SAS mp4', path: presetPath, ameVersion: '26.0' }),
+        ]);
+      } finally {
+        homedir.mockImplementation(jest.requireActual('node:os').homedir);
+      }
+    });
+
     it('returns an empty list for missing preset directories', async () => {
       const result = await tools.executeTool('get_encoder_presets', {
         directories: ['/tmp/premiere-missing-presets-for-test'],
@@ -2205,8 +2462,7 @@ describe('PremiereProTools', () => {
 
     it('resolves a unique presetName exactly and rejects ambiguous names', async () => {
       const { presetPath, outputPath } = await createTempPreset('Named Preset');
-      const toolsAny = tools as any;
-      jest.spyOn(toolsAny, 'getEncoderPresets').mockResolvedValue({
+      const presets = jest.spyOn(discovery, 'getEncoderPresets').mockResolvedValue({
         success: true,
         presets: [
           { name: 'Named Preset', path: presetPath, source: 'user', ameVersion: '26.0' },
@@ -2227,7 +2483,7 @@ describe('PremiereProTools', () => {
       expect(result.success).toBe(true);
       expect(result.presetPath).toBe(presetPath);
 
-      toolsAny.getEncoderPresets.mockResolvedValue({
+      presets.mockResolvedValue({
         success: true,
         presets: [
           { name: 'Duplicate', path: presetPath, source: 'user', ameVersion: '26.0' },

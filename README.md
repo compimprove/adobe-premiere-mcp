@@ -1,10 +1,25 @@
 <div align="center">
 
+<a href="https://github.com/y-times-y/ytimesy"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/y-times-y/ytimesy/main/public/brand/mark-light.svg"><img src="https://raw.githubusercontent.com/y-times-y/ytimesy/main/public/brand/mark-dark.svg" alt="ytimesy" height="72"></picture></a>
+
+### Now building ytimesy
+
+I'm currently actively building [ytimesy](https://github.com/y-times-y/ytimesy), an AI software engineer that runs in the cloud.<br>
+Feedback and ideas welcome.
+
+[**Check out ytimesy →**](https://github.com/y-times-y/ytimesy)
+
+</div>
+
+---
+
+<div align="center">
+
 # MCP Bridge for Adobe Premiere Pro
 
 **Operate local Adobe Premiere Pro projects through MCP.**
 
-284 tools, 13 context resources, and 10 guided prompts for Codex, Claude Code, Claude Desktop, and other MCP clients. CEP handles editing; the optional UXP helper reads Premiere Speech-to-Text transcripts.
+284 Premiere tools behind `search_tools` / `invoke_tool`, 13 context resources, and 10 guided prompts for Codex, Claude Code, Claude Desktop, and other MCP clients. CEP handles editing; the optional UXP helper reads Premiere Speech-to-Text transcripts.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-5fd3c6.svg)](LICENSE.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933.svg)](https://nodejs.org/)
@@ -13,13 +28,15 @@
 [![CEP](https://img.shields.io/badge/CEP-production-2ea44f.svg)](https://github.com/compimprove/adobe-premiere-mcp#install)
 [![UXP](https://img.shields.io/badge/UXP-transcripts-f2c14e.svg)](https://github.com/compimprove/adobe-premiere-mcp#install)
 
+**Website:** [premiere-mcp.com](https://premiere-mcp.com/)
+
 </div>
 
-**Languages:** English | [日本語](README.ja.md) | [Tiếng Việt](README.vi.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [Français](README.fr.md) | [Italiano](README.it.md) | [Dansk](README.da.md) | [Polski](README.pl.md) | [Русский](README.ru.md) | [Bosanski](README.bs.md) | [العربية](README.ar.md) | [Norsk](README.no.md) | [Português (Brasil)](README.pt-BR.md) | [ไทย](README.th.md) | [Türkçe](README.tr.md) | [ភាសាខ្មែរ](README.km.md)
+**Languages:** English | [日本語](translations/README.ja.md) | [Tiếng Việt](translations/README.vi.md) | [简体中文](translations/README.zh-CN.md) | [繁體中文](translations/README.zh-TW.md) | [한국어](translations/README.ko.md) | [Deutsch](translations/README.de.md) | [Español](translations/README.es.md) | [Français](translations/README.fr.md) | [Italiano](translations/README.it.md) | [Dansk](translations/README.da.md) | [Polski](translations/README.pl.md) | [Русский](translations/README.ru.md) | [Bosanski](translations/README.bs.md) | [العربية](translations/README.ar.md) | [Norsk](translations/README.no.md) | [Português (Brasil)](translations/README.pt-BR.md) | [ไทย](translations/README.th.md) | [Türkçe](translations/README.tr.md) | [ភាសាខ្មែរ](translations/README.km.md)
 
-**Start here:** install the local bridge, open it in Premiere, then run `verify_premiere_connection` before editing.
+**Start here:** install the local bridge, open it in Premiere, then run `verify_premiere_connection` before editing. MCP hosts see a small always-on set; call `search_tools` then `invoke_tool` for the rest.
 
-[Install](#install) | [Codex plugin](#codex-plugin) | [Claude Code plugin](#claude-code-plugin) | [Verify](#verify-the-install) | [Privacy Policy](PRIVACY.md) | [Terms of Service](TERMS.md) | [Security](SECURITY.md)
+[Website](https://premiere-mcp.com/) | [Install](#install) | [Codex plugin](#codex-plugin) | [Claude Code plugin](#claude-code-plugin) | [Verify](#verify-the-install) | [Telemetry](#telemetry) | [Privacy Policy](PRIVACY.md) | [Terms of Service](TERMS.md) | [Security](SECURITY.md)
 
 ## Install
 
@@ -89,6 +106,8 @@ The installer configures Claude Desktop on macOS and Claude Desktop plus GitHub 
 }
 ```
 
+Anonymous usage telemetry is off by default in this fork. See [Telemetry](#telemetry).
+
 ### Install from source
 
 Use source setup when developing the MCP, modifying the CEP panel, or troubleshooting a package install:
@@ -122,15 +141,16 @@ This repository is currently validated for:
 - the included Windows installer path for GitHub Copilot in VS Code and Claude Desktop config
 - manual MCP registration for Codex, Claude Code, and similar MCP clients
 
-Current catalog status as of August 5, 2026:
+Current catalog status as of August 31, 2026:
 
-- `284` MCP tools are exposed for AI-driven video editing
+- `284` catalog tools (`search_tools`, `get_tool_schema`, `invoke_tool`, plus 281 Premiere operations)
+- `tools/list` advertises the small always-on set by default (`search_tools`, `get_tool_schema`, `invoke_tool`, `verify_premiere_connection`, `list_sequences`). Set `PREMIERE_MCP_TOOLSET=full` to list every tool, which is what Claude Code native tool search indexes
 - coverage spans project setup, media ingest, bins, sequences, timeline editing, transitions, effects, keyframes, captions, markers, metadata, proxies, multicam, color, audio, exports, and higher-level assembly workflows
 - the catalog includes practical agent workflows such as product-spot assembly, motion-graphics demos, timeline razoring, caption reads, audio ducking, scene edit detection, EDL import, export readiness validation, and linked audio/video operations
 
 Most recent completed local live validation:
 
-- `284` active tools are exposed; `get_capabilities` reports local installation and optional live connection state, while `verify_premiere_connection` is the canonical read-only bridge and host readiness check
+- `284` catalog tools; `get_capabilities` reports `catalog.advertised` vs `catalog.tools`, local installation, and optional live connection state. `verify_premiere_connection` is the canonical read-only bridge and host readiness check
 - `0` known parked or placeholder tools are advertised
 - `import_ae_comps` is intentionally not advertised because Premiere returned `false` for real `.aep` fixtures in this environment and a generic `.aep` import can wedge the CEP bridge
 
@@ -358,7 +378,7 @@ This creates temporary `Sweep ...` sequences in the currently open project so th
 
 ## Tools
 
-All `284` advertised tools have an implementation. Tool schemas are available through MCP discovery; this catalog explains the editing surface in human terms. Start with `verify_premiere_connection`, then inspect the project before asking an agent to mutate it.
+All `284` catalog tools have an implementation. `tools/list` advertises a small always-on set so hosts that dump every MCP schema do not spend the context window on unused Premiere operations (Anthropic tool-search / MCP progressive discovery). Call `search_tools` (BM25 `query` or regex `pattern`), optionally `get_tool_schema`, then `invoke_tool`. Set `PREMIERE_MCP_TOOLSET=full` to restore a flat 284-tool list. This catalog explains the editing surface in human terms. Start with `verify_premiere_connection`, then inspect the project before asking an agent to mutate it.
 
 ### Discovery and project inspection
 
@@ -437,7 +457,7 @@ The catalog covers:
 | Tools | What they do |
 | :--- | :--- |
 | `list_available_effects` / `list_clip_effects` / `get_effect_properties` | Discover installed effects, applied effects, and their properties. |
-| `apply_effect` / `remove_effect` / `remove_effect_by_name` / `remove_all_effects` | Add or remove visual/audio effect components. `apply_effect` identifies and reads back the new component. |
+| `apply_effect` | Add a visual/audio effect component. Identifies and reads back the new component. Premiere 26 has no scripting API to remove effects. |
 | `batch_apply_effect` / `copy_effects_between_clips` / `copy_effect_values` | Apply or copy effect treatments across clips. |
 | `set_effect_property` / `set_color_value` / `set_blend_mode` | Change supported effect parameters, color values, and blend modes. |
 | `color_correct` / `apply_lut` / `stabilize_clip` | Apply basic correction, LUTs, or Warp Stabilizer. |
@@ -517,6 +537,26 @@ This project is much more usable than the original prototype, but it is not magi
 - Professional title design still depends on real MOGRT assets or external graphics workflows.
 - `get_render_queue_status` is only useful when Adobe Media Encoder integration is available.
 - The best results come from real source footage, real audio, and real brand assets. The automation layer assembles and manipulates them; it does not replace editorial judgment.
+
+## Telemetry
+
+Anonymous usage telemetry is off by default in this fork. If you opt in, events go to the upstream project's server.
+
+Each event is an install id, OS, and package version. Current clients send at most one launch per install per UTC day and at most one failure per UTC day. Packages through 1.2.9 still send a launch on every start until updated. A failure includes the tool name, duration, a short error code, the Zod field names that failed, and a path-stripped error template. Project names, media paths, arguments, and results are not sent. Details are in [PRIVACY.md](PRIVACY.md).
+
+Opt in with any one of these:
+
+- Check **Share anonymous usage data** in `Window > Extensions > MCP Bridge (CEP)`
+- Set `"telemetry": true` in `~/.premiere-mcp-bridge/config.json`
+- Set `PREMIERE_MCP_TELEMETRY=1` in the MCP server environment
+
+`PREMIERE_MCP_TELEMETRY=0` or `DO_NOT_TRACK=1` overrides the panel and config setting.
+
+By default `tools/list` advertises `search_tools`, `get_tool_schema`, `invoke_tool`, `verify_premiere_connection`, and `list_sequences`. Call `search_tools` then `invoke_tool` for the rest of the catalog. Set `PREMIERE_MCP_TOOLSET=full` to advertise every tool (use this when the host natively defers MCP schemas, as Claude Code tool search does).
+
+## Updates
+
+When a newer package is on npm, the MCP Bridge panel shows **Update now** and **Later**. Later snoozes the prompt for 7 days. Agents also see this on `get_capabilities`. Opt out with `PREMIERE_MCP_UPDATE_CHECK=0` or `"updateCheck": false` in `~/.premiere-mcp-bridge/config.json`.
 
 ## Troubleshooting
 

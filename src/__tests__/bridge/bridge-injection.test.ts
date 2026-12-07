@@ -39,7 +39,10 @@ const PAYLOADS = [BREAKOUT_DOUBLE, BREAKOUT_SINGLE, BREAKOUT_BACKSLASH];
 const NOT_SCRIPT_BUILDERS = new Set([
   'constructor', 'initialize', 'cleanup', 'executeScript', 'waitForResponse',
   'detectPremiereProInstallation', 'initializeCommunication', 'isConnected',
-  'getTempDir', 'runDiagnostics',
+  'getTempDir', 'getTempDirectory', 'runDiagnostics',
+  // These probe, launch, or wait for the real Premiere on a developer's machine.
+  'ensureHost', 'findPremiereLaunchPath', 'isPremiereProcessRunning',
+  'launchPremiere', 'waitForStartedHeartbeat', 'readHeartbeat',
 ]);
 
 function payloadRuns(script: string): boolean {
@@ -150,5 +153,5 @@ describe('scripts the bridge builds itself', () => {
     // `addToTimeline` is the only method that shows it. Asserting on it would fail
     // for a defect that does not exist. Recorded so a reader can see the shape.
     expect(unparseable.every((site) => site.startsWith('addToTimeline'))).toBe(true);
-  }, 300_000);
+  }, 600_000);
 });

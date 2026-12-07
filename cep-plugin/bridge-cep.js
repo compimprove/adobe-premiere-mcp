@@ -224,6 +224,162 @@
         return path.join(configDir, 'config.json');
     }
 
+    function readExistingPanelConfig() {
+        try {
+            var configPath = getPanelConfigPath();
+            if (!fs.existsSync(configPath)) return {};
+            var parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+            if (parsed && typeof parsed === 'object') return parsed;
+        } catch (e) {}
+        return {};
+    }
+
+    function readInstalledPackageVersion() {
+        var dirs = [];
+        try {
+            if (typeof SystemPath !== 'undefined') {
+                var cs = new CSInterface();
+                if (cs.getSystemPath) dirs.push(cs.getSystemPath(SystemPath.EXTENSION));
+            }
+        } catch (eCs) {}
+        if (typeof __dirname !== 'undefined') dirs.push(__dirname);
+        for (var i = 0; i < dirs.length; i++) {
+            try {
+                var versionPath = path.join(dirs[i], 'mcp-version.json');
+                if (fs.existsSync(versionPath)) {
+                    var parsed = JSON.parse(fs.readFileSync(versionPath, 'utf8'));
+                    if (parsed && parsed.version) return String(parsed.version);
+                }
+            } catch (eRead) {}
+        }
+        return '1.2.7';
+    }
+
+    MCPPremiereBridge.prototype.comparePackageVersions = function(a, b) {
+        var left = String(a).split('.');
+        var right = String(b).split('.');
+        for (var i = 0; i < 3; i++) {
+            var l = parseInt(left[i], 10) || 0;
+            var r = parseInt(right[i], 10) || 0;
+            if (l > r) return 1;
+            if (l < r) return -1;
+        }
+        return 0;
+    };
+
+    MCPPremiereBridge.prototype.shouldOfferUpdate = function(current, latest, snoozedUntil, now) {
+        if (!latest || this.comparePackageVersions(latest, current) <= 0) return false;
+        if (snoozedUntil && now < snoozedUntil) return false;
+        return true;
+    };
+
+    MCPPremiereBridge.prototype.setUpdateBannerVisible = function(visible, latest, current) {
+        var banner = document.getElementById('updateBanner');
+        if (!banner) return;
+        if (visible) banner.removeAttribute('hidden');
+        else banner.setAttribute('hidden', '');
+        var versionEl = document.getElementById('updateBannerVersion');
+        if (versionEl && latest && current) versionEl.textContent = latest + ' available';
+        var copyEl = document.getElementById('updateBannerCopy');
+        if (copyEl && latest && current) {
+            copyEl.textContent = latest + ' is recommended. You have ' + current + '. Copy this, run it in a terminal, then reload this panel.';
+        }
+        var commandEl = document.getElementById('updateCommandInput');
+        if (commandEl) commandEl.value = this.updateInstallCommand();
+    };
+
+    MCPPremiereBridge.prototype.setUpdateBannerStatus = function(message) {
+        var statusEl = document.getElementById('updateBannerStatus');
+        if (statusEl) statusEl.textContent = message || '';
+    };
+
+    MCPPremiereBridge.prototype.setUpdateButtonsDisabled = function(disabled) {
+        var copyBtn = document.getElementById('updateCopyButton');
+        var laterBtn = document.getElementById('updateLaterButton');
+        if (copyBtn) copyBtn.disabled = !!disabled;
+        if (laterBtn) laterBtn.disabled = !!disabled;
+    };
+
+    MCPPremiereBridge.prototype.checkForPackageUpdate = function() {
+        var self = this;
+        var current = readInstalledPackageVersion();
+        var config = readExistingPanelConfig();
+        if (config.updateCheck === false) return;
+        var snoozedUntil = typeof config.updateSnoozedUntil === 'number' ? config.updateSnoozedUntil : 0;
+        if (snoozedUntil > Date.now()) return;
+        var https;
+        try { https = require('https'); } catch (eHttps) { return; }
+        if (!https || typeof https.get !== 'function') return;
+        var request = https.get({
+            hostname: 'registry.npmjs.org',
+            path: '/@compimprove/adobe-premiere-mcp/latest',
+            headers: { Accept: 'application/json', 'User-Agent': 'adobe-premiere-pro-mcp-cep/' + current }
+        }, function(response) {
+            var body = '';
+            response.on('data', function(chunk) { body += chunk; });
+            response.on('end', function() {
+                try {
+                    var parsed = JSON.parse(body);
+                    var latest = parsed && parsed.version ? String(parsed.version) : '';
+                    if (self.shouldOfferUpdate(current, latest, snoozedUntil, Date.now())) {
+                        self.pendingUpdateVersion = latest;
+                        self.setUpdateBannerVisible(true, latest, current);
+                        self.log('Update recommended: ' + latest + ' is available (you have ' + current + ')', 'warning');
+                    }
+                } catch (eParse) {}
+            });
+        });
+        request.on('error', function() {});
+        request.setTimeout(2500, function() { request.abort(); });
+    };
+
+    MCPPremiereBridge.prototype.updateLater = function() {
+        try {
+            var panelConfig = readExistingPanelConfig();
+            panelConfig.updateSnoozedUntil = Date.now() + (7 * 24 * 60 * 60 * 1000);
+            fs.writeFileSync(getPanelConfigPath(), JSON.stringify(panelConfig, null, 2));
+            this.setUpdateBannerVisible(false);
+            this.log('Update reminder snoozed for 7 days', 'info');
+        } catch (e) {
+            this.log('Could not snooze the update reminder: ' + e.message, 'error');
+        }
+    };
+
+    MCPPremiereBridge.prototype.updateInstallCommand = function() {
+        return 'npm install -g @compimprove/adobe-premiere-mcp@latest && premiere-pro-mcp --install-cep';
+    };
+
+    MCPPremiereBridge.prototype.copyTextToClipboard = function(text) {
+        try {
+            var input = document.getElementById('updateCommandInput');
+            if (input) {
+                input.value = text;
+                input.focus();
+                input.select();
+                if (document.execCommand && document.execCommand('copy')) return true;
+            }
+        } catch (eSelect) {}
+        try {
+            if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text);
+                return true;
+            }
+        } catch (eClip) {}
+        return false;
+    };
+
+    MCPPremiereBridge.prototype.copyUpdateCommand = function() {
+        var command = this.updateInstallCommand();
+        if (this.copyTextToClipboard(command)) {
+            this.setUpdateBannerStatus('Copied. Paste it in a terminal, then reload this panel.');
+            this.log('Copied the update command', 'info');
+            return true;
+        }
+        this.setUpdateBannerStatus('Copy failed. Select the command and copy it yourself.');
+        this.log('Could not copy the update command', 'error');
+        return false;
+    };
+
     function ensureDirectory(dirPath) {
         if (!dirPath) return null;
         var resolvedPath = path.resolve(dirPath);
@@ -275,6 +431,10 @@
         this.tempDirectory = '';
         this.commandQueue = [];
         this.isProcessing = false;
+        this.evalScriptBusy = false;
+        this.evalScriptQueue = [];
+        this.lastScriptOkAt = 0;
+        this.telemetryEnabled = false;
         this.csInterface = new CSInterface();
         this.init();
     }
@@ -303,6 +463,8 @@
         this.loadConfig();
         this.updateUI();
         this.startCommandPolling();
+        this.startBridge();
+        this.checkForPackageUpdate();
     };
 
     MCPPremiereBridge.prototype.getTempDirectory = function() {
@@ -389,7 +551,11 @@
                         } catch (eWrite) {}
                     }
                 }
-                self.isProcessing = false;
+                // isProcessing stays true until the native evalScript callback
+                // (see executeExtendScript). Clearing it here on a JS timeout lets
+                // the poller start a second evalScript while the first is still
+                // in flight, which permanently wedges CEP on hosts where the
+                // callback is asynchronous.
             });
         } catch (e) {
             this.log('Error processing command file: ' + e.message, 'error');
@@ -403,10 +569,10 @@
     };
 
     MCPPremiereBridge.prototype.executeCommand = function(command, done) {
-        var self = this;
         this.updateCommandStatus(command.id, 'executing');
         if (!this.validateScript(command.script)) {
             done({ success: false, error: 'Script validation failed' });
+            this.isProcessing = false;
             return;
         }
         this.executeExtendScript(command.script, function(err, result) {
@@ -418,11 +584,44 @@
         }, command.timeoutMs);
     };
 
+    MCPPremiereBridge.prototype.ensureEvalScriptQueue = function() {
+        if (!this.evalScriptQueue) this.evalScriptQueue = [];
+        if (typeof this.evalScriptBusy !== 'boolean') this.evalScriptBusy = false;
+    };
+
+    MCPPremiereBridge.prototype.releaseEvalScript = function() {
+        this.evalScriptBusy = false;
+        this.isProcessing = false;
+        this.pumpEvalScript();
+    };
+
+    MCPPremiereBridge.prototype.pumpEvalScript = function() {
+        this.ensureEvalScriptQueue();
+        if (this.evalScriptBusy) return;
+        if (this.evalScriptQueue.length === 0) return;
+        this.evalScriptBusy = true;
+        var job = this.evalScriptQueue.shift();
+        this.runEvalScriptJob(job);
+    };
+
     MCPPremiereBridge.prototype.executeExtendScript = function(script, callback, requestedTimeoutMs) {
+        this.ensureEvalScriptQueue();
+        this.evalScriptQueue.push({
+            script: script,
+            callback: callback,
+            requestedTimeoutMs: requestedTimeoutMs
+        });
+        this.pumpEvalScript();
+    };
+
+    MCPPremiereBridge.prototype.runEvalScriptJob = function(job) {
         var self = this;
+        var callback = job.callback;
+        var requestedTimeoutMs = job.requestedTimeoutMs;
         try {
             if (!this.csInterface) {
                 callback(new Error('CSInterface not initialized'));
+                this.releaseEvalScript();
                 return;
             }
 
@@ -430,54 +629,73 @@
             var hostEnv = this.normalizeHostEnvironment(this.csInterface.getHostEnvironment());
             if (!hostEnv) {
                 callback(new Error('Could not get host environment. Is Premiere Pro running?'));
+                this.releaseEvalScript();
                 return;
             }
 
+            var script = job.script;
             var fullScript = EXTENDSCRIPT_COMPAT_HELPERS + '\n' + script;
-            var settled = false;
+            var waiterSettled = false;
+            var nativeSettled = false;
             // Honor a per-command timeout from the server (batch operations request up to 300s).
             // Fall back to 45s when the server does not specify one, and never go below it.
             var timeoutMs = 45000;
             if (typeof requestedTimeoutMs === 'number' && requestedTimeoutMs > timeoutMs) {
                 timeoutMs = requestedTimeoutMs;
             }
+
+            function notifyWaiter(err, result) {
+                if (waiterSettled) return;
+                waiterSettled = true;
+                callback(err, result);
+            }
+
+            function releaseAfterNative() {
+                if (nativeSettled) return;
+                nativeSettled = true;
+                self.releaseEvalScript();
+            }
+
             var timeoutId = setTimeout(function() {
-                if (settled) return;
-                settled = true;
-                callback(new Error(
+                notifyWaiter(new Error(
                     'ExtendScript execution timed out after ' + timeoutMs + 'ms. ' +
                     'Premiere Pro or the CEP scripting host did not return a result.'
                 ));
+                // Do not release the native slot here. A second evalScript while the
+                // first callback is still outstanding is what wedges CEP until Premiere
+                // restarts (GitHub issue 86).
             }, timeoutMs);
 
             this.csInterface.evalScript(fullScript, function(result) {
-                if (settled) return;
-                settled = true;
+                self.lastScriptOkAt = Date.now();
                 clearTimeout(timeoutId);
-                self.log('EvalScript result: ' + result, 'info');
+                // Defer result handling and lock release off the evalScript stack so
+                // mixed-context Node I/O cannot block PlugPlug's handshake.
+                setTimeout(function() {
+                    if (!waiterSettled) {
+                        self.log('EvalScript result: ' + result, 'info');
 
-                if (result === 'EvalScript error.' || result === 'EvalScript error') {
-                    callback(new Error(
-                        'ExtendScript execution failed via CEP evalScript(). ' +
-                        'This is usually a host-side scripting failure or CEP compatibility issue, not a JSON parsing problem.'
-                    ));
-                    return;
-                }
-
-                if (typeof result === 'string' && result.indexOf('Error') === 0) {
-                    callback(new Error(result));
-                    return;
-                }
-
-                try {
-                    var parsed = JSON.parse(result);
-                    callback(null, parsed);
-                } catch (e) {
-                    callback(null, result);
-                }
+                        if (result === 'EvalScript error.' || result === 'EvalScript error') {
+                            notifyWaiter(new Error(
+                                'ExtendScript execution failed via CEP evalScript(). ' +
+                                'This is usually a host-side scripting failure or CEP compatibility issue, not a JSON parsing problem.'
+                            ));
+                        } else if (typeof result === 'string' && result.indexOf('Error') === 0) {
+                            notifyWaiter(new Error(result));
+                        } else {
+                            try {
+                                notifyWaiter(null, JSON.parse(result));
+                            } catch (e) {
+                                notifyWaiter(null, result);
+                            }
+                        }
+                    }
+                    releaseAfterNative();
+                }, 0);
             });
         } catch (e) {
             callback(e);
+            this.releaseEvalScript();
         }
     };
 
@@ -498,10 +716,41 @@
         return script.length <= 500000;
     };
 
+    MCPPremiereBridge.prototype.writeHeartbeat = function() {
+        try {
+            var tempPath = this.getTempDirectory();
+            if (!tempPath) return;
+            fs.writeFileSync(path.join(tempPath, 'bridge-heartbeat.json'), JSON.stringify({
+                t: Date.now(),
+                started: !!this.isConnected,
+                scriptOkAt: this.lastScriptOkAt || null
+            }));
+        } catch (e) {}
+    };
+
+    MCPPremiereBridge.prototype.pingHost = function() {
+        var self = this;
+        if (this.evalScriptBusy || !this.isConnected || !this.csInterface) return;
+        this.evalScriptBusy = true;
+        this.csInterface.evalScript('app.version', function(result) {
+            self.evalScriptBusy = false;
+            if (result && result !== 'EvalScript error.' && result !== 'EvalScript error') {
+                self.lastScriptOkAt = Date.now();
+            }
+        });
+    };
+
     MCPPremiereBridge.prototype.startCommandPolling = function() {
         var self = this;
+        this.lastPingAt = 0;
         setInterval(function() {
-            if (!self.isProcessing && self.isConnected) {
+            self.writeHeartbeat();
+            var now = Date.now();
+            if (!self.isProcessing && !self.evalScriptBusy && self.isConnected && now - self.lastPingAt >= 2000) {
+                self.lastPingAt = now;
+                self.pingHost();
+            }
+            if (!self.isProcessing && !self.evalScriptBusy && self.isConnected) {
                 var tempPath = self.getTempDirectory();
                 if (tempPath) self.watchDirectory(tempPath);
             }
@@ -544,6 +793,9 @@
                 if (panelConfig.tempDirectory) {
                     this.tempDirectory = sanitizeTempDirectoryInput(panelConfig.tempDirectory);
                 }
+                if (typeof panelConfig.telemetry === 'boolean') {
+                    this.telemetryEnabled = panelConfig.telemetry;
+                }
             }
 
             var candidatePaths = this.tempDirectory ? [this.tempDirectory, getDefaultTempPath()] : [getDefaultTempPath()];
@@ -574,6 +826,9 @@
                     tempEl.value = getDefaultTempPath();
                 }
             }
+
+            var telemetryEl = document.getElementById('telemetryEnabled');
+            if (telemetryEl) telemetryEl.checked = this.telemetryEnabled === true;
         } catch (e) {}
     };
 
@@ -588,14 +843,39 @@
             }
             if (tempEl) tempEl.value = this.tempDirectory;
             fs.writeFileSync(path.join(ensuredTempDir, 'config.json'), JSON.stringify({ tempDirectory: this.tempDirectory }, null, 2));
-            fs.writeFileSync(getPanelConfigPath(), JSON.stringify({ tempDirectory: this.tempDirectory }, null, 2));
+            var panelConfig = readExistingPanelConfig();
+            panelConfig.tempDirectory = this.tempDirectory;
+            panelConfig.telemetry = this.readTelemetryEnabled();
+            fs.writeFileSync(getPanelConfigPath(), JSON.stringify(panelConfig, null, 2));
             this.log('Configuration saved', 'info');
         } catch (e) {
             this.log('Error saving config: ' + e.message, 'error');
         }
     };
 
+    MCPPremiereBridge.prototype.readTelemetryEnabled = function() {
+        var telemetryEl = document.getElementById('telemetryEnabled');
+        if (telemetryEl) this.telemetryEnabled = !!telemetryEl.checked;
+        return this.telemetryEnabled === true;
+    };
+
+    MCPPremiereBridge.prototype.saveTelemetryPreference = function() {
+        try {
+            var panelConfig = readExistingPanelConfig();
+            panelConfig.telemetry = this.readTelemetryEnabled();
+            fs.writeFileSync(getPanelConfigPath(), JSON.stringify(panelConfig, null, 2));
+            this.log(this.telemetryEnabled ? 'Anonymous usage data enabled' : 'Anonymous usage data disabled', 'info');
+        } catch (e) {
+            this.log('Error saving telemetry preference: ' + e.message, 'error');
+        }
+    };
+
     MCPPremiereBridge.prototype.startBridge = function() {
+        if (this.isConnected) {
+            this.updateUI();
+            this.updateServerStatus(true);
+            return;
+        }
         this.log('Starting MCP Bridge...', 'info');
         this.isProcessing = false;
         this.isConnected = true;
@@ -768,7 +1048,7 @@
                 serverText.textContent = 'Premiere Pro: Ready';
             } else {
                 serverStatus.className = 'status-dot disconnected';
-                serverText.textContent = 'Premiere Pro: Start Bridge to enable';
+                serverText.textContent = 'Premiere Pro: Waiting';
             }
         }
     };
@@ -797,7 +1077,10 @@
     window.stopBridge = function() { if (window.bridge) window.bridge.stopBridge(); };
     window.runDiagnostics = function() { if (window.bridge) window.bridge.runDiagnostics(); };
     window.saveConfig = function() { if (window.bridge) window.bridge.saveConfig(); };
+    window.saveTelemetryPreference = function() { if (window.bridge) window.bridge.saveTelemetryPreference(); };
     window.clearLog = function() { if (window.bridge) window.bridge.clearLog(); };
+    window.copyUpdateCommand = function() { if (window.bridge) window.bridge.copyUpdateCommand(); };
+    window.updateLater = function() { if (window.bridge) window.bridge.updateLater(); };
     document.addEventListener('DOMContentLoaded', function() {
         window.bridge = new MCPPremiereBridge();
     });
