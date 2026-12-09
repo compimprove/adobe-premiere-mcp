@@ -208,6 +208,18 @@
         'JSON.parse = __mcpParse;'
     ].join('\n');
 
+    // Keep in step with getDefaultBridgeDir() in src/utils/security.ts: the MCP
+    // server falls back to the same folder when PREMIERE_TEMP_DIR is unset.
+    // Shown in the command queue; the English value stays the CSS class.
+    var COMMAND_STATUS_TEXT = {
+        pending: 'đang chờ',
+        processing: 'đang chạy',
+        executing: 'đang chạy',
+        completed: 'xong',
+        failed: 'lỗi',
+        error: 'lỗi'
+    };
+
     function getDefaultTempPath() {
         if (process.env.PREMIERE_TEMP_DIR) {
             return sanitizeTempDirectoryInput(process.env.PREMIERE_TEMP_DIR);
@@ -279,10 +291,10 @@
         if (visible) banner.removeAttribute('hidden');
         else banner.setAttribute('hidden', '');
         var versionEl = document.getElementById('updateBannerVersion');
-        if (versionEl && latest && current) versionEl.textContent = latest + ' available';
+        if (versionEl && latest && current) versionEl.textContent = 'Đã có ' + latest;
         var copyEl = document.getElementById('updateBannerCopy');
         if (copyEl && latest && current) {
-            copyEl.textContent = latest + ' is recommended. You have ' + current + '. Copy this, run it in a terminal, then reload this panel.';
+            copyEl.textContent = 'Nên dùng bản ' + latest + '. Bạn đang dùng ' + current + '. Sao chép lệnh này, chạy trong terminal, rồi tải lại panel.';
         }
         var commandEl = document.getElementById('updateCommandInput');
         if (commandEl) commandEl.value = this.updateInstallCommand();
@@ -324,7 +336,7 @@
                     if (self.shouldOfferUpdate(current, latest, snoozedUntil, Date.now())) {
                         self.pendingUpdateVersion = latest;
                         self.setUpdateBannerVisible(true, latest, current);
-                        self.log('Update recommended: ' + latest + ' is available (you have ' + current + ')', 'warning');
+                        self.log('Nên cập nhật: đã có bản ' + latest + ' (bạn đang dùng ' + current + ')', 'warning');
                     }
                 } catch (eParse) {}
             });
@@ -339,9 +351,9 @@
             panelConfig.updateSnoozedUntil = Date.now() + (7 * 24 * 60 * 60 * 1000);
             fs.writeFileSync(getPanelConfigPath(), JSON.stringify(panelConfig, null, 2));
             this.setUpdateBannerVisible(false);
-            this.log('Update reminder snoozed for 7 days', 'info');
+            this.log('Đã hoãn nhắc cập nhật 7 ngày', 'info');
         } catch (e) {
-            this.log('Could not snooze the update reminder: ' + e.message, 'error');
+            this.log('Không hoãn được nhắc cập nhật: ' + e.message, 'error');
         }
     };
 
@@ -371,12 +383,12 @@
     MCPPremiereBridge.prototype.copyUpdateCommand = function() {
         var command = this.updateInstallCommand();
         if (this.copyTextToClipboard(command)) {
-            this.setUpdateBannerStatus('Copied. Paste it in a terminal, then reload this panel.');
-            this.log('Copied the update command', 'info');
+            this.setUpdateBannerStatus('Đã sao chép. Dán vào terminal, rồi tải lại panel.');
+            this.log('Đã sao chép lệnh cập nhật', 'info');
             return true;
         }
-        this.setUpdateBannerStatus('Copy failed. Select the command and copy it yourself.');
-        this.log('Could not copy the update command', 'error');
+        this.setUpdateBannerStatus('Sao chép thất bại. Hãy tự chọn lệnh và sao chép.');
+        this.log('Không sao chép được lệnh cập nhật', 'error');
         return false;
     };
 
@@ -448,16 +460,16 @@
     };
 
     MCPPremiereBridge.prototype.init = function() {
-        this.log('Initializing MCP Bridge (CEP)...', 'info');
+        this.log('Đang khởi tạo MCP Bridge (CEP)...', 'info');
 
         // Check host environment
         try {
             var env = this.normalizeHostEnvironment(this.csInterface.getHostEnvironment());
             if (env) {
-                this.log('Premiere Pro version: ' + env.appVersion + ' (build ' + env.appId + ')', 'info');
+                this.log('Phiên bản Premiere Pro: ' + env.appVersion + ' (build ' + env.appId + ')', 'info');
             }
         } catch (e) {
-            this.log('Warning: Could not get host environment: ' + e.message, 'warning');
+            this.log('Cảnh báo: không lấy được môi trường Premiere: ' + e.message, 'warning');
         }
 
         this.loadConfig();
@@ -473,7 +485,7 @@
             this.tempDirectory = ensureDirectory(targetPath);
             return this.tempDirectory;
         } catch (e) {
-            this.log('Error creating temp directory: ' + e.message, 'error');
+            this.log('Lỗi khi tạo thư mục tạm: ' + e.message, 'error');
             return null;
         }
     };
@@ -491,7 +503,7 @@
             fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
             return reportPath;
         } catch (e) {
-            this.log('Failed to write diagnostics report: ' + e.message, 'error');
+            this.log('Không ghi được báo cáo chẩn đoán: ' + e.message, 'error');
             return null;
         }
     };
@@ -508,7 +520,7 @@
                 }
             }
         } catch (e) {
-            this.log('Error watching directory: ' + e.message, 'error');
+            this.log('Lỗi khi theo dõi thư mục: ' + e.message, 'error');
         }
     };
 
@@ -526,7 +538,6 @@
         try {
             var fileContent = fs.readFileSync(filePath, 'utf8');
             var command = JSON.parse(fileContent);
-            this.log('Processing command: ' + command.id, 'info');
             this.addToQueue(command);
             this.isProcessing = true;
             this.executeCommand(command, function(result) {
@@ -542,7 +553,6 @@
                     // was just published, turning a completed command into an error.
                     try { fs.unlinkSync(filePath); } catch (eUnlink) {}
 
-                    self.log('Command completed: ' + command.id, 'info');
                     self.updateCommandStatus(command.id, 'completed');
                 } catch (e) {
                     if (!responsePublished) {
@@ -558,7 +568,7 @@
                 // callback is asynchronous.
             });
         } catch (e) {
-            this.log('Error processing command file: ' + e.message, 'error');
+            this.log('Lỗi khi xử lý file lệnh: ' + e.message, 'error');
             try {
                 var responseFile = filePath.replace('command-', 'response-');
                 this.writeResponseAtomic(responseFile, { error: e.message, timestamp: new Date().toISOString() });
@@ -673,8 +683,6 @@
                 // mixed-context Node I/O cannot block PlugPlug's handshake.
                 setTimeout(function() {
                     if (!waiterSettled) {
-                        self.log('EvalScript result: ' + result, 'info');
-
                         if (result === 'EvalScript error.' || result === 'EvalScript error') {
                             notifyWaiter(new Error(
                                 'ExtendScript execution failed via CEP evalScript(). ' +
@@ -776,11 +784,11 @@
         var el = document.getElementById('commandQueue');
         if (!el) return;
         if (this.commandQueue.length === 0) {
-            el.innerHTML = '<div class="command-item"><span class="command-label">No commands in queue</span></div>';
+            el.innerHTML = '<div class="command-item"><span class="command-label">Chưa có lệnh nào</span></div>';
             return;
         }
         var html = this.commandQueue.slice(-5).map(function(cmd) {
-            return '<div class="command-item"><span class="command-label">' + cmd.script + '</span><span class="command-status ' + cmd.status + '">' + cmd.status + '</span></div>';
+            return '<div class="command-item"><span class="command-label">' + cmd.script + '</span><span class="command-status ' + cmd.status + '">' + (COMMAND_STATUS_TEXT[cmd.status] || cmd.status) + '</span></div>';
         }).join('');
         el.innerHTML = html;
     };
@@ -818,6 +826,7 @@
 
             var tempEl = document.getElementById('tempDirectory');
             if (tempEl) {
+                tempEl.placeholder = getDefaultTempPath();
                 var fieldValue = sanitizeTempDirectoryInput(tempEl.value);
                 if (!this.tempDirectory && fieldValue) this.tempDirectory = fieldValue;
                 if (this.tempDirectory) {
@@ -847,9 +856,9 @@
             panelConfig.tempDirectory = this.tempDirectory;
             panelConfig.telemetry = this.readTelemetryEnabled();
             fs.writeFileSync(getPanelConfigPath(), JSON.stringify(panelConfig, null, 2));
-            this.log('Configuration saved', 'info');
+            this.log('Đã lưu cấu hình', 'info');
         } catch (e) {
-            this.log('Error saving config: ' + e.message, 'error');
+            this.log('Lỗi khi lưu cấu hình: ' + e.message, 'error');
         }
     };
 
@@ -864,9 +873,9 @@
             var panelConfig = readExistingPanelConfig();
             panelConfig.telemetry = this.readTelemetryEnabled();
             fs.writeFileSync(getPanelConfigPath(), JSON.stringify(panelConfig, null, 2));
-            this.log(this.telemetryEnabled ? 'Anonymous usage data enabled' : 'Anonymous usage data disabled', 'info');
+            this.log(this.telemetryEnabled ? 'Đã bật chia sẻ dữ liệu ẩn danh' : 'Đã tắt chia sẻ dữ liệu ẩn danh', 'info');
         } catch (e) {
-            this.log('Error saving telemetry preference: ' + e.message, 'error');
+            this.log('Lỗi khi lưu tùy chọn chia sẻ dữ liệu: ' + e.message, 'error');
         }
     };
 
@@ -876,7 +885,6 @@
             this.updateServerStatus(true);
             return;
         }
-        this.log('Starting MCP Bridge...', 'info');
         this.isProcessing = false;
         this.isConnected = true;
         this.updateUI();
@@ -887,13 +895,12 @@
             this.updateServerStatus(false);
             return;
         }
-        this.log('Watching: ' + tempPath + ' (must match your MCP client PREMIERE_TEMP_DIR)', 'info');
         this.updateServerStatus(true);
-        this.log('Bridge ready. Connect from Codex, Claude, or another MCP client using this same temp directory.', 'info');
+        this.log('Bridge đã sẵn sàng: ' + tempPath, 'info');
     };
 
     MCPPremiereBridge.prototype.stopBridge = function() {
-        this.log('Stopping MCP Bridge...', 'info');
+        this.log('Đã dừng bridge', 'info');
         this.isConnected = false;
         this.isProcessing = false;
         this.updateUI();
@@ -922,12 +929,12 @@
         function finalize() {
             var reportPath = self.writeDiagnosticReport(report);
             if (reportPath) {
-                self.log('Diagnostics report saved to ' + reportPath, 'info');
+                self.log('Đã lưu báo cáo chẩn đoán vào ' + reportPath, 'info');
             }
-            self.log('Diagnostics summary: ' + JSON.stringify(report), 'info');
+            self.log('Tóm tắt chẩn đoán: ' + JSON.stringify(report), 'info');
         }
 
-        this.log('Running CEP diagnostics...', 'info');
+        this.log('Đang chạy chẩn đoán CEP...', 'info');
 
         try {
             hostEnvironment = this.normalizeHostEnvironment(this.csInterface.getHostEnvironment());
@@ -1010,10 +1017,10 @@
         })();';
         this.executeExtendScript(script, function(err, result) {
             if (err) {
-                self.log('Premiere Pro connection failed: ' + err.message, 'error');
+                self.log('Kết nối Premiere Pro thất bại: ' + err.message, 'error');
                 self.updateServerStatus(false);
             } else {
-                self.log('Premiere Pro connection OK: ' + JSON.stringify(result), 'info');
+                self.log('Kết nối Premiere Pro ổn: ' + JSON.stringify(result), 'info');
                 self.updateServerStatus(true);
             }
         });
@@ -1025,10 +1032,10 @@
         if (connectionStatus && connectionText) {
             if (this.isConnected) {
                 connectionStatus.className = 'status-dot connected';
-                connectionText.textContent = 'Connected';
+                connectionText.textContent = 'Bridge đang chạy';
             } else {
                 connectionStatus.className = 'status-dot disconnected';
-                connectionText.textContent = 'Disconnected';
+                connectionText.textContent = 'Bridge đã dừng';
             }
         }
         var startBtn = document.getElementById('startButton');
@@ -1045,12 +1052,28 @@
         if (serverStatus && serverText) {
             if (isRunning) {
                 serverStatus.className = 'status-dot connected';
-                serverText.textContent = 'Premiere Pro: Ready';
+                serverText.textContent = 'Premiere sẵn sàng';
             } else {
                 serverStatus.className = 'status-dot disconnected';
-                serverText.textContent = 'Premiere Pro: Waiting';
+                serverText.textContent = 'Đang chờ Premiere';
             }
         }
+    };
+
+    // The log is folded away in the panel, so it is also kept in
+    // <bridge dir>/cep-panel.log for an agent to read when debugging.
+    // Capped at ~256 KB with one rotated copy (cep-panel.log.1).
+    var PANEL_LOG_MAX_BYTES = 256 * 1024;
+    MCPPremiereBridge.prototype.appendLogFile = function(level, message) {
+        try {
+            var dir = this.tempDirectory || getDefaultTempPath();
+            if (!dir || !fs.existsSync(dir)) return;
+            var file = path.join(dir, 'cep-panel.log');
+            try {
+                if (fs.statSync(file).size > PANEL_LOG_MAX_BYTES) fs.renameSync(file, file + '.1');
+            } catch (eStat) {}
+            fs.appendFileSync(file, new Date().toISOString() + ' [' + level + '] ' + message + '\n');
+        } catch (e) {}
     };
 
     MCPPremiereBridge.prototype.log = function(message, level) {
@@ -1061,14 +1084,16 @@
             el.className = 'log-entry ' + level;
             el.textContent = '[' + new Date().toISOString() + '] ' + message;
             logContainer.appendChild(el);
+            while (logContainer.children.length > 200) logContainer.removeChild(logContainer.firstChild);
             logContainer.scrollTop = logContainer.scrollHeight;
         }
+        this.appendLogFile(level, message);
         console.log(message);
     };
 
     MCPPremiereBridge.prototype.clearLog = function() {
         var logContainer = document.getElementById('logContainer');
-        if (logContainer) logContainer.innerHTML = '<div class="log-entry info">Log cleared</div>';
+        if (logContainer) logContainer.innerHTML = '<div class="log-entry info">Đã xóa nhật ký</div>';
     };
 
     window.MCPPremiereBridge = MCPPremiereBridge;
@@ -1079,6 +1104,14 @@
     window.saveConfig = function() { if (window.bridge) window.bridge.saveConfig(); };
     window.saveTelemetryPreference = function() { if (window.bridge) window.bridge.saveTelemetryPreference(); };
     window.clearLog = function() { if (window.bridge) window.bridge.clearLog(); };
+    window.toggleFold = function(id) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        var open = /\bopen\b/.test(el.className);
+        el.className = open ? el.className.replace(/\s*\bopen\b/, '') : el.className + ' open';
+        var chev = el.querySelector('.chev');
+        if (chev) chev.textContent = open ? '▸' : '▾';
+    };
     window.copyUpdateCommand = function() { if (window.bridge) window.bridge.copyUpdateCommand(); };
     window.updateLater = function() { if (window.bridge) window.bridge.updateLater(); };
     document.addEventListener('DOMContentLoaded', function() {

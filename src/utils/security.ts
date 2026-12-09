@@ -19,7 +19,7 @@
  * where the response is built.
  */
 
-import { normalize, isAbsolute, resolve } from 'path';
+import { normalize, isAbsolute, resolve, win32 as pathWin32 } from 'path';
 
 /**
  * Validates file paths to prevent path traversal attacks
@@ -78,15 +78,23 @@ export function validateFilePath(filePath: string, allowedDirs?: string[]): { va
 }
 
 /**
- * Creates a safe temp directory with proper permissions
+ * The bridge directory shared by the MCP server, the CEP panel and the UXP panel.
+ *
+ * PREMIERE_TEMP_DIR wins when set. Otherwise every side must land on the same
+ * folder without being told: the CEP panel uses this exact rule
+ * (cep-plugin/bridge-cep.js getDefaultTempPath), so keep the two in step.
+ * It is deliberately not os.tmpdir(): on macOS that is a per-user /var/folders
+ * path the panels cannot guess, and the panels default to /tmp.
  */
-export function createSecureTempDir(sessionId: string): string {
-  const tempBase = process.platform === 'win32'
-    ? process.env.TEMP || 'C:\\Temp'
-    : '/tmp';
-
-  // Use session-specific directory
-  const secureDir = normalize(`${tempBase}/premiere-bridge-${sessionId}`);
-
-  return secureDir;
+export function getDefaultBridgeDir(env: NodeJS.ProcessEnv = process.env, currentPlatform: NodeJS.Platform = process.platform): string {
+  const configured = env.PREMIERE_TEMP_DIR?.trim();
+  if (configured) {
+    const trimmed = configured.replace(/[\\/]+$/, '');
+    // Keep a bare root such as "/" or "C:\" intact.
+    return trimmed && !/^[A-Za-z]:$/.test(trimmed) ? trimmed : configured;
+  }
+  if (currentPlatform === 'win32') {
+    return pathWin32.join(env.TEMP || env.TMP || 'C:\\Temp', 'premiere-mcp-bridge');
+  }
+  return '/tmp/premiere-mcp-bridge';
 }

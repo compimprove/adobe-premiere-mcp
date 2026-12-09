@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="vi">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -68,7 +68,7 @@
             overflow: hidden;
             border: 1px solid var(--panel-border);
             border-radius: 20px;
-            padding: 18px 18px 16px;
+            padding: 16px 18px;
             margin-bottom: 14px;
             background:
                 linear-gradient(135deg, rgba(95, 211, 255, 0.14), rgba(97, 232, 166, 0.06) 42%, rgba(7, 15, 22, 0.9) 82%),
@@ -227,6 +227,10 @@
             font-size: 13px;
             line-height: 1.35;
             color: var(--text-0);
+        }
+
+        .config-copy code {
+            color: var(--text-1);
         }
 
         .config-copy,
@@ -515,43 +519,55 @@
             text-transform: uppercase;
             padding: 4px 0 2px;
         }
+        /* Compact layout: one main card (status + start/stop); configuration
+           and the activity log are folded away until opened. */
+        body { padding: 10px; }
+        .panel { border-radius: 14px; padding: 10px 12px; margin-bottom: 8px; }
+        .main h1 { font-size: 16px; line-height: 1.2; margin: 0 0 8px; }
+        .status-line { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 10px; }
+        .status-item { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-0); }
+        .status-item .status-dot { width: 9px; height: 9px; }
+        button { padding: 8px 10px; border-radius: 10px; }
+        .button-grid { gap: 8px; }
+        input[type="text"] { padding: 8px 10px; border-radius: 10px; font-size: 12px; }
+        .toggle-row { margin-top: 8px; padding: 8px 10px; }
+        .button-row { margin-top: 8px; }
+        .config-copy { margin-bottom: 8px; }
+        .fold-head { display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none; }
+        .fold-head h2 { margin: 0; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; font-weight: 700; color: var(--text-1); }
+        .fold-head .chev { font-size: 11px; color: var(--text-2); }
+        .fold-body { display: none; margin-top: 10px; }
+        .fold.open .fold-body { display: block; }
+        .log-tools { margin-bottom: 8px; }
+        .log-container { max-height: 180px; }
+        .log-entry { padding: 5px 8px; margin-bottom: 4px; font-size: 10.5px; }
     </style>
 </head>
 <body>
     <div class="shell">
-        <section class="hero">
-            <div class="eyebrow">Premiere Automation</div>
+        <section class="panel main">
             <h1>MCP Bridge (CEP)</h1>
-            <div class="hero-copy">
-                Real-time file bridge for Codex and other MCP clients. Keep the temp path aligned, start the bridge, and the panel will execute commands inside Premiere Pro.
+            <div class="status-line">
+                <span class="status-item"><span class="status-dot disconnected" id="connectionStatus"></span><span id="connectionText">Bridge đã dừng</span></span>
+                <span class="status-item"><span class="status-dot disconnected" id="serverStatus"></span><span id="serverText">Đang chờ Premiere</span></span>
             </div>
-            <div class="hero-meta">
-                <div class="meta-card">
-                    <span class="meta-label">Mode</span>
-                    <span class="meta-value">CEP Runtime</span>
-                </div>
-                <div class="meta-card">
-                    <span class="meta-label">Path</span>
-                    <span class="meta-value">/tmp bridge</span>
-                </div>
-                <div class="meta-card">
-                    <span class="meta-label">Control</span>
-                    <span class="meta-value">Live Queue</span>
-                </div>
+            <div class="button-grid">
+                <button class="primary" onclick="startBridge()" id="startButton">Khởi động</button>
+                <button class="secondary" onclick="stopBridge()" id="stopButton" disabled>Dừng</button>
             </div>
         </section>
 
         <section class="panel update-banner" id="updateBanner" hidden>
             <div class="panel-title">
-                <h2>Update recommended</h2>
+                <h2>Nên cập nhật</h2>
                 <span id="updateBannerVersion"></span>
             </div>
             <div class="micro-copy" id="updateBannerCopy" style="margin-bottom: 0;">
-                A newer MCP Bridge is available. Copy this, run it in a terminal, then reload this panel.
+                Đã có MCP Bridge mới hơn. Sao chép lệnh này, chạy trong terminal, rồi tải lại panel.
             </div>
             <div class="update-command-row">
-                <input type="text" id="updateCommandInput" readonly value="npm install -g @compimprove/adobe-premiere-mcp@latest &amp;&amp; premiere-pro-mcp --install-cep" aria-label="Update command">
-                <button class="update-copy" type="button" id="updateCopyButton" onclick="copyUpdateCommand()" title="Copy command" aria-label="Copy command">
+                <input type="text" id="updateCommandInput" readonly value="npm install -g @compimprove/adobe-premiere-mcp@latest &amp;&amp; premiere-pro-mcp --install-cep" aria-label="Lệnh cập nhật">
+                <button class="update-copy" type="button" id="updateCopyButton" onclick="copyUpdateCommand()" title="Sao chép lệnh" aria-label="Sao chép lệnh">
                     <svg viewBox="0 0 16 16" aria-hidden="true">
                         <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"></rect>
                         <path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" fill="none" stroke="currentColor" stroke-width="1.4"></path>
@@ -559,96 +575,43 @@
                 </button>
             </div>
             <div class="button-row update-actions">
-                <button class="utility" type="button" id="updateLaterButton" onclick="updateLater()">Later</button>
+                <button class="utility" type="button" id="updateLaterButton" onclick="updateLater()">Để sau</button>
             </div>
             <div class="micro-copy" id="updateBannerStatus" style="margin-top: 10px; margin-bottom: 0;"></div>
         </section>
 
-        <section class="panel">
-            <div class="panel-title">
-                <h2>Status</h2>
-                <span>Live bridge + host checks</span>
+        <section class="panel fold" id="configFold">
+            <div class="fold-head" onclick="toggleFold('configFold')">
+                <h2>Cấu hình</h2><span class="chev">▸</span>
             </div>
-            <div class="status-grid">
-                <div class="status-card">
-                    <div class="status-caption">Bridge</div>
-                    <div class="status-indicator">
-                        <div class="status-dot disconnected" id="connectionStatus"></div>
-                        <span class="status-text" id="connectionText">Disconnected</span>
-                    </div>
-                </div>
-                <div class="status-card">
-                    <div class="status-caption">Premiere</div>
-                    <div class="status-indicator">
-                        <div class="status-dot disconnected" id="serverStatus"></div>
-                        <span class="status-text" id="serverText">Waiting for Premiere</span>
-                    </div>
+            <div class="fold-body">
+                <div class="config-copy">Thư mục tạm, phải trùng với <code>PREMIERE_TEMP_DIR</code> của MCP client.</div>
+                <input type="text" id="tempDirectory" placeholder="Thư mục tạm" aria-label="Thư mục tạm">
+                <label class="toggle-row" for="telemetryEnabled">
+                    <input type="checkbox" id="telemetryEnabled" onchange="saveTelemetryPreference()">
+                    <span class="toggle-copy">
+                        <span class="toggle-title">Chia sẻ dữ liệu sử dụng ẩn danh</span>
+                        <span class="toggle-help">Gửi tên tool, kết quả, thời gian chạy, hệ điều hành và phiên bản. Không gửi tên project, media hay tham số.</span>
+                    </span>
+                </label>
+                <div class="button-row">
+                    <button class="primary" onclick="saveConfig()">Lưu cấu hình</button>
                 </div>
             </div>
         </section>
 
-        <section class="panel">
-            <div class="panel-title">
-                <h2>Configuration</h2>
-                <span>Shared temp directory</span>
+        <section class="panel fold" id="logFold">
+            <div class="fold-head" onclick="toggleFold('logFold')">
+                <h2>Nhật ký</h2><span class="chev">▸</span>
             </div>
-            <div class="config-copy">
-                This must match the `PREMIERE_TEMP_DIR` value used by your MCP client.
-            </div>
-            <label for="tempDirectory">Temp Directory</label>
-            <input type="text" id="tempDirectory" placeholder="Temp Directory (e.g. /tmp/premiere-mcp-bridge)">
-            <label class="toggle-row" for="telemetryEnabled">
-                <input type="checkbox" id="telemetryEnabled" onchange="saveTelemetryPreference()">
-                <span class="toggle-copy">
-                    <span class="toggle-title">Share anonymous usage data</span>
-                    <span class="toggle-help">Off by default. When on, sends tool names, success or failure, duration, OS, and version. Never sends project names, media paths, or arguments.</span>
-                </span>
-            </label>
-            <div class="button-row">
-                <button class="primary" onclick="saveConfig()">Save Configuration</button>
-            </div>
-        </section>
-
-        <section class="panel">
-            <div class="panel-title">
-                <h2>Controls</h2>
-                <span>Start, stop, inspect</span>
-            </div>
-            <div class="button-grid">
-                <button class="primary" onclick="startBridge()" id="startButton">Start Bridge</button>
-                <button class="secondary" onclick="stopBridge()" id="stopButton" disabled>Stop Bridge</button>
-                <button class="secondary" onclick="runDiagnostics()" id="diagnosticsButton">Run Diagnostics</button>
-                <button class="utility" onclick="clearLog()" id="clearButton">Clear Log</button>
-            </div>
-            <div class="micro-copy" style="margin-top: 10px; margin-bottom: 0;">
-                Reload the panel after updating bridge code so Premiere is not running stale JavaScript in memory. The bridge starts automatically when this panel loads. Stop Bridge still works if you need to pause it. Connect from Codex, Claude, or another MCP client using the same temp directory.
-            </div>
-        </section>
-
-        <section class="panel">
-            <div class="panel-title">
-                <h2>Command Queue</h2>
-                <span>Most recent tasks</span>
-            </div>
-            <div class="command-queue" id="commandQueue">
-                <div class="command-item">
-                    <span class="command-label">No commands in queue</span>
+            <div class="fold-body">
+                <div class="button-grid log-tools">
+                    <button class="secondary" onclick="runDiagnostics()" id="diagnosticsButton">Chạy chẩn đoán</button>
+                    <button class="utility" onclick="clearLog()" id="clearButton">Xóa nhật ký</button>
                 </div>
+                <div class="log-container" id="logContainer"></div>
             </div>
         </section>
-
-        <section class="panel">
-            <div class="panel-title">
-                <h2>Activity Log</h2>
-                <span>Recent messages</span>
-            </div>
-            <div class="log-container" id="logContainer">
-                <div class="log-entry info">MCP Bridge (CEP) loaded. The bridge starts automatically when this panel opens.</div>
-                <div class="log-entry info">Set the temp directory to match your MCP client if it is not already /tmp/premiere-mcp-bridge.</div>
-            </div>
-        </section>
-
-        <div class="footer-note">MCP Bridge CEP Panel</div>
     </div>
 
     <script src="CSInterface.js"></script>

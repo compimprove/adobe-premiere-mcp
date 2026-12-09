@@ -36,7 +36,7 @@ describe('CEP update prompt', () => {
     expect(bridge.copyUpdateCommand()).toBe(true);
     expect(copied).toEqual([INSTALL_COMMAND]);
     expect(bridge.setUpdateBannerStatus).toHaveBeenCalledWith(
-      'Copied. Paste it in a terminal, then reload this panel.',
+      'Đã sao chép. Dán vào terminal, rồi tải lại panel.',
     );
     expect(typeof bridge.updateNow).toBe('undefined');
     expect(typeof bridge.resolveCommand).toBe('undefined');

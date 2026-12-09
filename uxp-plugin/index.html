@@ -1,25 +1,162 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="vi">
 <head>
   <meta charset="UTF-8">
   <title>MCP Transcript Bridge</title>
+  <!--
+    Same look as cep-plugin/index.html. UXP renders only part of CSS: no grid,
+    no backdrop-filter, and native <button>s ignore most styling. So layout is
+    flexbox, and buttons are styled <div role="button"> driven by bridge.js.
+  -->
   <style>
-    body { margin: 0; padding: 16px; background: #252525; color: #f5f5f5; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    h1 { margin: 0 0 6px; font-size: 18px; } p { color: #bbb; line-height: 1.4; }
-    .card { margin: 12px 0; padding: 12px; border-radius: 6px; background: #333; }
-    .label { color: #aaa; font-size: 11px; text-transform: uppercase; } #bridgeRoot { box-sizing: border-box; width: 100%; margin-top: 5px; padding: 8px; border: 1px solid #555; border-radius: 4px; color: #f5f5f5; background: #1d1d1d; }
-    button { margin: 8px 6px 0 0; border: 0; border-radius: 4px; padding: 8px 10px; color: white; background: #1473e6; cursor: pointer; } button:disabled { cursor: default; opacity: .45; }
-    #log { max-height: 170px; overflow-y: auto; border-radius: 4px; padding: 8px; background: #1d1d1d; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
-    #log div { margin: 3px 0; } .warning { color: #f8c555; } .error { color: #ff7777; } .ok { color: #5fd38d; } .muted { color: #aaa; }
+    :root {
+      --bg-0: #0b1218;
+      --bg-1: #121c25;
+      --panel: #141f29;
+      --panel-border: rgba(129, 170, 197, 0.18);
+      --text-0: #f4f8fb;
+      --text-1: #9cb2c3;
+      --text-2: #6e8393;
+      --accent: #5fd3ff;
+      --accent-strong: #11aef0;
+      --success: #61e8a6;
+      --warn: #ffd76b;
+      --error: #ff7b7b;
+      --button-dark: #0d1720;
+    }
+
+    * { box-sizing: border-box; }
+    /* UXP sizes body to its content, so the background is painted on html too
+       and body is stretched to the panel height; otherwise the area below the
+       cards shows Premiere's default grey. */
+    html { margin: 0; height: 100%; background: var(--bg-1); }
+    body { margin: 0; min-height: 100vh; }
+
+    body {
+      font-family: "Avenir Next", "Helvetica Neue", "Segoe UI", sans-serif;
+      color: var(--text-0);
+      padding: 10px;
+      background: linear-gradient(165deg, var(--bg-0), var(--bg-1));
+    }
+
+    .shell { max-width: 460px; margin: 0 auto; }
+
+    .panel {
+      border: 1px solid var(--panel-border);
+      border-radius: 14px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      background: var(--panel);
+    }
+
+    .main {
+      background: linear-gradient(135deg, rgba(95, 211, 255, 0.14), rgba(97, 232, 166, 0.06) 42%, rgba(7, 15, 22, 0.9) 82%), var(--panel);
+    }
+
+    h1 { margin: 0 0 8px; font-size: 16px; line-height: 1.2; font-weight: 700; color: var(--text-0); }
+
+    .status-line { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    .status-item { display: flex; flex-direction: row; align-items: center; margin-right: 14px; font-size: 12px; color: var(--text-0); }
+    .status-item.muted { color: var(--text-2); font-size: 11px; }
+
+    .status-dot { width: 9px; height: 9px; border-radius: 5px; margin-right: 7px; background: var(--text-2); }
+    .status-dot.connected { background: var(--success); }
+    .status-dot.waiting { background: var(--warn); }
+    .status-dot.disconnected { background: var(--error); }
+
+    .row { display: flex; flex-direction: row; }
+    .row > * { flex: 1 1 0; min-width: 0; }
+    .row > * + * { margin-left: 8px; }
+
+    .copy { font-size: 11px; line-height: 1.5; color: var(--text-2); margin-bottom: 8px; }
+    .copy code { color: var(--text-1); }
+
+    /* Width only: UXP draws its own native text field and paints a second
+       box inside any background, border or padding set here. */
+    #bridgeRoot { width: 100%; }
+
+    .btn {
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      text-align: center;
+      color: var(--text-0);
+      cursor: pointer;
+      background: var(--button-dark);
+      border: 1px solid rgba(129, 170, 197, 0.14);
+    }
+    .btn:hover { border-color: rgba(95, 211, 255, 0.48); }
+    .btn.primary { color: #081119; border-color: rgba(255, 255, 255, 0.18); background: linear-gradient(135deg, var(--accent), var(--accent-strong)); }
+    .btn.secondary { background: linear-gradient(135deg, rgba(97, 232, 166, 0.16), rgba(17, 174, 240, 0.08)), var(--button-dark); }
+    .btn.utility { background: #08111a; }
+    .btn.is-disabled { opacity: 0.4; cursor: default; }
+    .btn.is-disabled:hover { border-color: rgba(129, 170, 197, 0.14); }
+
+    .button-block { margin-top: 8px; }
+
+    .fold-head { display: flex; flex-direction: row; justify-content: space-between; align-items: center; cursor: pointer; }
+    .fold-head h2 { margin: 0; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; font-weight: 700; color: var(--text-1); }
+    .chev { font-size: 11px; color: var(--text-2); }
+    .fold-body { display: none; margin-top: 10px; }
+    .fold.open .fold-body { display: block; }
+
+    .log-container {
+      max-height: 180px;
+      overflow-y: auto;
+      border-radius: 10px;
+      border: 1px solid rgba(129, 170, 197, 0.1);
+      background: rgba(8, 15, 22, 0.82);
+      padding: 6px;
+      margin-top: 8px;
+    }
+    .log-entry {
+      font-size: 10.5px;
+      line-height: 1.45;
+      margin-bottom: 4px;
+      padding: 5px 8px;
+      border-radius: 8px;
+      color: var(--text-1);
+      background: rgba(15, 24, 33, 0.5);
+      border-left: 3px solid rgba(95, 211, 255, 0.6);
+    }
+    .log-entry.warning { border-left-color: rgba(255, 215, 107, 0.75); color: #f4d889; }
+    .log-entry.error { border-left-color: rgba(255, 123, 123, 0.8); color: #ffadad; }
   </style>
 </head>
 <body>
-  <h1>MCP Transcript Bridge</h1>
-  <p>Reads Premiere Speech-to-Text source transcripts for the MCP server. This does not replace the CEP editing bridge.</p>
-  <div class="card"><div class="label">Premiere runtime</div><div id="hostInfo">Checking…</div></div>
-  <div class="card"><div class="label">Bridge root</div><input id="bridgeRoot" type="text" value="/tmp/premiere-mcp-bridge" spellcheck="false"><button id="save">Save bridge root</button></div>
-  <div class="card"><div class="label">Status</div><div id="status" class="muted">Stopped</div><button id="start" disabled>Start Bridge</button><button id="stop" disabled>Stop Bridge</button></div>
-  <div class="card"><div class="label">Activity</div><div id="log"></div></div>
+  <div class="shell">
+    <div class="panel main">
+      <h1>MCP Transcript Bridge</h1>
+      <div class="status-line">
+        <span class="status-item"><span class="status-dot disconnected" id="statusDot"></span><span id="status">Đã dừng</span></span>
+        <span class="status-item muted" id="hostInfo">Đang kiểm tra…</span>
+      </div>
+      <div class="row">
+        <div class="btn primary is-disabled" id="start" role="button" tabindex="0">Khởi động</div>
+        <div class="btn secondary is-disabled" id="stop" role="button" tabindex="0">Dừng</div>
+      </div>
+    </div>
+
+    <div class="panel fold" id="configFold">
+      <div class="fold-head" id="configFoldHead"><h2>Cấu hình</h2><span class="chev">▸</span></div>
+      <div class="fold-body">
+        <div class="copy">Thư mục bridge, phải trùng với <code>PREMIERE_TEMP_DIR</code> của MCP client.</div>
+        <input id="bridgeRoot" type="text" value="" placeholder="Thư mục bridge" spellcheck="false">
+        <div class="button-block">
+          <div class="btn primary" id="save" role="button" tabindex="0">Lưu cấu hình</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel fold" id="logFold">
+      <div class="fold-head" id="logFoldHead"><h2>Nhật ký</h2><span class="chev">▸</span></div>
+      <div class="fold-body">
+        <div class="btn utility" id="clearLog" role="button" tabindex="0">Xóa nhật ký</div>
+        <div class="log-container" id="log"></div>
+      </div>
+    </div>
+  </div>
   <script src="bridge.js"></script>
 </body>
 </html>

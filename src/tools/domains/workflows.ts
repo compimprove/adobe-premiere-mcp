@@ -4,8 +4,10 @@
  * Each entry declares the tool an agent sees and the handler that runs it,
  * so the two cannot drift apart. Handlers reach Premiere through ToolContext.
  */
+import { join } from 'node:path';
 import { z } from 'zod';
 import { createMotionDemoAssets } from '../../utils/demoAssets.js';
+import { getDefaultBridgeDir } from '../../utils/security.js';
 import type { ToolContext, ToolModule } from '../context.js';
 import { motionStyleSchema, clipPlanSchema } from '../schemas.js';
 import { listSequenceTracks } from './discovery.js';
@@ -126,8 +128,7 @@ interface BuildBrandSpotArgs extends AssembleProductSpotArgs {
 }
 
 async function buildMotionGraphicsDemo(ctx: ToolContext, sequenceName = 'Apple Like Motion Demo'): Promise<any> {
-  const assetBase = process.env.PREMIERE_TEMP_DIR || '/tmp';
-  const assetDir = `${assetBase.replace(/\/$/, '')}/motion-demo-${Date.now()}`;
+  const assetDir = join(getDefaultBridgeDir(), `motion-demo-${Date.now()}`);
   const assets = await createMotionDemoAssets(assetDir);
 
   const imported = [];

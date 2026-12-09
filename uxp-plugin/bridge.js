@@ -15,7 +15,41 @@ const POLL_INTERVAL_MS = 500;
 const HEARTBEAT_INTERVAL_MS = 5000;
 const AUTO_START_RETRY_MS = 5000;
 const ROOT_PATH_KEY = 'mcp_transcript_bridge_root_path';
-const DEFAULT_BRIDGE_ROOT = '/tmp/premiere-mcp-bridge';
+const IS_WINDOWS = (() => {
+  try { return /^win/i.test(String(require('os').platform())); } catch (_) { return false; }
+})();
+
+// Keep in step with getDefaultBridgeDir() in src/utils/security.ts and
+// getDefaultTempPath() in cep-plugin/bridge-cep.js. UXP cannot read %TEMP%, so
+// on Windows this rebuilds its usual value, %USERPROFILE%\AppData\Local\Temp.
+// A machine with a moved %TEMP% must type the folder once and save it.
+function defaultBridgeRoot() {
+  if (!IS_WINDOWS) return '/tmp/premiere-mcp-bridge';
+  try {
+    const home = String(require('os').homedir() || '').replace(/[\\/]+$/, '');
+    if (home) return `${home}\\AppData\\Local\\Temp\\premiere-mcp-bridge`;
+  } catch (_) {}
+  return '';
+}
+const DEFAULT_BRIDGE_ROOT = defaultBridgeRoot();
+
+// A Unix /tmp root saved by an older build means nothing on Windows.
+function usableRootPath(path) {
+  const value = String(path || '').trim();
+  if (IS_WINDOWS && /^\/tmp(?:\/|$)/.test(value)) return '';
+  return value;
+}
+
+// file: URLs to try for an absolute path. On Windows the accepted form differs
+// between UXP builds, so both the URL form (file:/C:/...) and the native form
+// (file:C:\...) are tried.
+function fileUrlCandidates(path) {
+  if (path.startsWith('file:')) return [path];
+  if (/^[A-Za-z]:[\\/]/.test(path)) {
+    return [`file:/${path.replace(/\\/g, '/')}`, `file:${path}`];
+  }
+  return [`file:${path}`];
+}
 
 function secondsFromTime(value) {
   if (typeof value === 'number') return Math.abs(value) > 1000000 ? value / TICKS_PER_SECOND : value;
@@ -179,18 +213,20 @@ class TranscriptBridge {
   }
 
   async init() {
-    this.log('MCP Transcript Bridge loaded.');
     await this.restoreRootFolder();
     this.updateUi();
   }
 
   async restoreRootFolder() {
-    const path = localStorage.getItem(ROOT_PATH_KEY) || DEFAULT_BRIDGE_ROOT;
+    const path = usableRootPath(localStorage.getItem(ROOT_PATH_KEY)) || DEFAULT_BRIDGE_ROOT;
     document.getElementById('bridgeRoot').value = path;
+    if (!path) this.log('Hãy nhập thư mục bridge: thư mục PREMIERE_TEMP_DIR của MCP server, thường là %TEMP%\\premiere-mcp-bridge.', 'warning');
   }
 
   async configureRootPath(rawPath) {
-    const path = String(rawPath || '').trim().replace(/\/+$/, '') || DEFAULT_BRIDGE_ROOT;
+    const trimmed = usableRootPath(rawPath).replace(/[\\/]+$/, '');
+    const path = (trimmed && !/^[A-Za-z]:$/.test(trimmed) ? trimmed : '') || DEFAULT_BRIDGE_ROOT;
+    if (!path) throw new Error('Chưa đặt thư mục bridge. Hãy nhập thư mục PREMIERE_TEMP_DIR của MCP server.');
     try {
       // localFileSystem fullAccess is intentional: this CEP-style configuration
       // accepts a known absolute bridge path instead of forcing a folder picker.
@@ -199,13 +235,22 @@ class TranscriptBridge {
       const filesystemPath = path === '/tmp' || path.startsWith('/tmp/')
         ? `/private${path}`
         : path;
-      const url = filesystemPath.startsWith('file:') ? filesystemPath : `file:${filesystemPath}`;
-      const folder = await localFileSystem.getEntryWithUrl(url);
-      if (!folder.isFolder) throw new Error('Bridge root is not a folder.');
+      let folder = null;
+      let lastError = null;
+      for (const url of fileUrlCandidates(filesystemPath)) {
+        try {
+          folder = await localFileSystem.getEntryWithUrl(url);
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (!folder) throw lastError || new Error('Không mở được thư mục bridge.');
+      if (!folder.isFolder) throw new Error('Đường dẫn bridge không phải là thư mục.');
       await this.configureRoot(folder, path);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(`Cannot open bridge root ${path}. ${detail}`);
+      throw new Error(`Không mở được thư mục bridge ${path}. ${detail}`);
     }
   }
 
@@ -227,7 +272,7 @@ class TranscriptBridge {
     this.statusFolder = uxpFolder;
     localStorage.setItem(ROOT_PATH_KEY, path);
     document.getElementById('bridgeRoot').value = path;
-    this.log(`Bridge root configured: ${folder.nativePath}`);
+    this.log(`Đã đặt thư mục bridge: ${folder.nativePath}`);
     this.updateUi();
   }
 
@@ -243,7 +288,7 @@ class TranscriptBridge {
       if (!this.autoStartWaiting) return;
       if (!this.autoStartLogged) {
         this.autoStartLogged = true;
-        this.log(`Waiting for the bridge root. ${error instanceof Error ? error.message : String(error)}`, 'warning');
+        this.log(`Đang chờ thư mục bridge. ${error instanceof Error ? error.message : String(error)}`, 'warning');
       }
       this.autoStartTimer = setTimeout(() => this.autoStart(), AUTO_START_RETRY_MS);
     }
@@ -272,7 +317,7 @@ class TranscriptBridge {
     this.heartbeatTimer = setInterval(() => this.writeHeartbeat().catch(error => this.log(String(error), 'error')), HEARTBEAT_INTERVAL_MS);
     await this.writeHeartbeat();
     this.updateUi();
-    this.log('Transcript bridge started.');
+    this.log('Transcript bridge đã khởi động.');
   }
 
   stop() {
@@ -284,7 +329,7 @@ class TranscriptBridge {
     this.pollTimer = null;
     this.heartbeatTimer = null;
     this.updateUi();
-    this.log('Transcript bridge stopped.');
+    this.log('Transcript bridge đã dừng.');
   }
 
   async poll() {
@@ -311,7 +356,6 @@ class TranscriptBridge {
       }
       const result = await this.executeCommand(command);
       await this.writeResponse(command.id, { id: command.id, protocolVersion: PROTOCOL_VERSION, success: true, result });
-      this.log(`Completed ${command.operation}.`);
     } catch (error) {
       const id = command && command.id ? command.id : file.name.replace(/^command-/, '').replace(/\.json$/, '');
       await this.writeResponse(id, {
@@ -320,7 +364,7 @@ class TranscriptBridge {
         success: false,
         error: error instanceof Error ? error.message : String(error)
       });
-      this.log(`Command failed: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      this.log(`Lệnh thất bại: ${error instanceof Error ? error.message : String(error)}`, 'error');
     } finally {
       try { await file.delete(); } catch (_) { /* Node will clean stale commands too. */ }
     }
@@ -513,7 +557,7 @@ class TranscriptBridge {
     } catch (error) {
       // Sequence transcripts are not available from all Premiere builds or
       // project states. The source-clip route below remains a useful fallback.
-      this.log(`Sequence transcript export unavailable; checking source clips. ${String(error)}`, 'info');
+      this.log(`Không xuất được transcript của sequence; đang kiểm tra các clip nguồn. ${String(error)}`, 'info');
       return { projectItemId, segments: [] };
     }
   }
@@ -539,22 +583,80 @@ class TranscriptBridge {
   }
 
   updateUi() {
-    document.getElementById('status').textContent = this.running ? 'Running' : this.autoStartWaiting ? 'Waiting for bridge root' : 'Stopped';
-    document.getElementById('status').className = this.running ? 'ok' : 'muted';
-    document.getElementById('start').disabled = this.running;
-    document.getElementById('stop').disabled = !this.running && !this.autoStartWaiting;
+    const state = this.running ? 'connected' : this.autoStartWaiting ? 'waiting' : 'disconnected';
+    document.getElementById('status').textContent = STATUS_TEXT[state];
+    document.getElementById('statusDot').className = `status-dot ${state}`;
+    setButtonDisabled('start', this.running);
+    setButtonDisabled('stop', !this.running && !this.autoStartWaiting);
   }
 
   log(message, level = 'info') {
     const line = document.createElement('div');
-    line.className = level;
+    line.className = `log-entry ${level}`;
     line.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
     const log = document.getElementById('log');
     log.appendChild(line);
     while (log.children.length > 60) log.removeChild(log.firstChild);
     log.scrollTop = log.scrollHeight;
     console.log(`[MCP Transcript Bridge] ${message}`);
+    this.appendLogFile(level, message);
   }
+
+  // The log is folded away in the panel, so the last lines are also kept in
+  // <bridge root>/uxp/panel.log for an agent to read when debugging. Writes
+  // are chained, not timed, so they never overlap and add no timers.
+  appendLogFile(level, message) {
+    if (!this.logLines) this.logLines = [];
+    this.logLines.push(`${new Date().toISOString()} [${level}] ${message}`);
+    if (this.logLines.length > 300) this.logLines.splice(0, this.logLines.length - 300);
+    const folder = this.statusFolder;
+    if (!folder) return;
+    const text = `${this.logLines.join('\n')}\n`;
+    this.logWrite = (this.logWrite || Promise.resolve())
+      .then(async () => {
+        const file = await folder.createFile('panel.log', { overwrite: true });
+        await file.write(text);
+      })
+      .catch(() => {});
+  }
+}
+
+const STATUS_TEXT = {
+  connected: 'Đang chạy',
+  waiting: 'Đang chờ thư mục bridge',
+  disconnected: 'Đã dừng'
+};
+
+// The panel's buttons are styled <div role="button">s (UXP ignores most styling
+// on native buttons), so disabled is tracked as a property plus a CSS class.
+function setButtonDisabled(id, disabled) {
+  const el = document.getElementById(id);
+  el.disabled = disabled;
+  const base = String(el.className || '').replace(/\s*\bis-disabled\b/g, '').trim();
+  el.className = disabled ? `${base} is-disabled` : base;
+}
+
+function onButton(id, action) {
+  const el = document.getElementById(id);
+  const run = () => { if (!el.disabled) action(); };
+  el.addEventListener('click', run);
+  el.addEventListener('keydown', event => {
+    if (event && (event.key === 'Enter' || event.key === ' ')) run();
+  });
+}
+
+// Folded sections: Configuration and Log stay closed until clicked.
+function onFold(sectionId, headId) {
+  const section = document.getElementById(sectionId);
+  const head = document.getElementById(headId);
+  head.addEventListener('click', () => {
+    const open = /\bopen\b/.test(String(section.className || ''));
+    section.className = open
+      ? String(section.className).replace(/\s*\bopen\b/, '')
+      : `${section.className} open`;
+    const chev = section.querySelector ? section.querySelector('.chev') : null;
+    if (chev) chev.textContent = open ? '▸' : '▾';
+  });
 }
 
 let bridge;
@@ -569,8 +671,14 @@ entrypoints.setup({
 window.addEventListener('DOMContentLoaded', async () => {
   bridge = new TranscriptBridge();
   await bridge.init();
-  document.getElementById('save').addEventListener('click', () => bridge.configureRootPath(document.getElementById('bridgeRoot').value).catch(error => bridge.log(String(error), 'error')));
-  document.getElementById('start').addEventListener('click', () => bridge.start().catch(error => bridge.log(String(error), 'error')));
-  document.getElementById('stop').addEventListener('click', () => bridge.stop());
+  onButton('save', () => bridge.configureRootPath(document.getElementById('bridgeRoot').value).catch(error => bridge.log(String(error), 'error')));
+  onButton('start', () => bridge.start().catch(error => bridge.log(String(error), 'error')));
+  onButton('stop', () => bridge.stop());
+  onFold('configFold', 'configFoldHead');
+  onFold('logFold', 'logFoldHead');
+  onButton('clearLog', () => {
+    const log = document.getElementById('log');
+    while (log.firstChild) log.removeChild(log.firstChild);
+  });
   await bridge.autoStart();
 });
